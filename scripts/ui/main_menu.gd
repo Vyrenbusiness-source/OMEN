@@ -1,7 +1,7 @@
 extends Control
 
 ## OMEN Hauptmenue: Logo-Buehne, links Spielen + Liste (Multiplayer, Daily
-## Trace, Tutorial, Einstellungen, Beenden), rechts die sechs Modi als Raster.
+## Trace, Tutorial, Einstellungen, Beenden), rechts zwei animierte Modus-Szenen.
 ## Am Rand: Profil mit Online-Punkt, "Laeuft gerade", Update-Hinweis, Version.
 ## Hintergrund: entsaettigtes Cover der letzten Map, Puls exakt auf dem Beat.
 
@@ -21,7 +21,7 @@ var _tour_steps: Array = []
 var _tour_overlay: Control
 # Leise Menue-Musik: der zuletzt gespielte Song ab seiner Preview-Stelle.
 var _music: AudioStreamPlayer
-var _viz: AudioVisualizer
+var _viz: MusicRibbon
 var _beat_clock: BeatClock
 # Bass-Reaktivitaet: Logo, Shader-Hintergrund, Overlay.
 var _bg_mat: ShaderMaterial
@@ -646,14 +646,26 @@ class ModePreview extends Control:
 	var mode := "mania"
 	var u := 1.0
 	var zoom := 1.0
-	var col := Color.WHITE
 	var hover := 0.0
 	var want := 0.0
-	var ph := 0.3
-	var _bg: StyleBoxFlat
+	var ph := 0.226
+	static var _bloom: GradientTexture2D
 
 	func _ready() -> void:
 		clip_contents = true
+		if _bloom == null:
+			var falloff := Gradient.new()
+			falloff.offsets = PackedFloat32Array([0.0, 0.21, 0.52, 1.0])
+			falloff.colors = PackedColorArray([Color.WHITE, Color(Color.WHITE, 0.72),
+					Color(Color.WHITE, 0.21), Color(Color.WHITE, 0.0)])
+			falloff.interpolation_mode = Gradient.GRADIENT_INTERPOLATE_CUBIC
+			_bloom = GradientTexture2D.new()
+			_bloom.width = 256
+			_bloom.height = 256
+			_bloom.gradient = falloff
+			_bloom.fill = GradientTexture2D.FILL_RADIAL
+			_bloom.fill_from = Vector2(0.5, 0.5)
+			_bloom.fill_to = Vector2(1.0, 0.5)
 		set_process(false)
 
 	func set_hover(on: bool) -> void:
@@ -686,22 +698,11 @@ class ModePreview extends Control:
 
 	func _draw() -> void:
 		var s := size
-		if _bg == null:
-			_bg = StyleBoxFlat.new()
-			_bg.anti_aliasing = true
-		var k := roundi(3.0 * u)
-		_bg.corner_radius_top_left = k
-		_bg.corner_radius_top_right = k
-		var top := Color(0.086, 0.083, 0.079).lerp(Color(0.100, 0.096, 0.090), hover)
-		var bot := Color(0.047, 0.045, 0.043).lerp(Color(0.056, 0.053, 0.050), hover)
-		_bg.bg_color = top
-		draw_style_box(_bg, Rect2(Vector2.ZERO, s))
-		_quad(Vector2(0.0, float(k)), Vector2(s.x, float(k)), Vector2(s.x, s.y), Vector2(0.0, s.y), top, bot)
 		var z := u * zoom
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2(z, z))
 		var w := s.x / z
 		var h := s.y / z
-		var dim := 0.86 + 0.14 * hover
+		var dim := 0.92 + 0.08 * hover
 		if mode == ScoreStore.MODE_TRACE:
 			_trace(w, h, dim)
 		else:
@@ -710,81 +711,143 @@ class ModePreview extends Control:
 		var hair := maxf(roundf(u), 1.0)
 		draw_rect(Rect2(0.0, s.y - hair, s.x, hair), Color(INK, 0.10), true)
 
-	# Mania: Bahn in Perspektive, vier Spuren, fallende Noten, Tasten-Licht, Trefferlinie.
+	# Keine Texturen pro Bild. Himmel, Silhouetten und die Lichtquellen folgen
+	# demselben Fluchtpunkt wie die Spielvorschau.
+	func _sky(w: float, h: float, warm: bool) -> void:
+		var night := Color("181528") if warm else Color("0d192e")
+		var horizon := Color("b9623e") if warm else Color("276084")
+		var source := Vector2(w * 0.5, 33.0) if warm else Vector2(w * 0.72, 39.0)
+		var hy := 53.0 if warm else h * 0.70
+		_quad(Vector2.ZERO, Vector2(w, 0), Vector2(w, hy), Vector2(0, hy), night, horizon)
+		_quad(Vector2(0, hy), Vector2(w, hy), Vector2(w, h), Vector2(0, h), horizon, Color("101220"))
+		var sun := Color("ffd699") if warm else Color("86e6ff")
+		for i in 58:
+			var star := Vector2(fposmod(59.3 * i + sin(i) * 23.2, w), fposmod(37.72 * i, hy))
+			draw_circle(star, 0.32 + (i % 5) * 0.094, Color(INK, 0.28 + 0.08 * (i % 7)), true, -1.0, true)
+		draw_texture_rect(_bloom, Rect2(source - Vector2.ONE * 68.0, Vector2.ONE * 136.0), false,
+				Color(sun, 0.66 + hover * 0.13))
+		if warm:
+			draw_circle(source, 18.5, Color("fff3cf"), true, -1.0, true)
+			draw_circle(source, 16.6, Color("29202d"), true, -1.0, true)
+			draw_arc(source, 22.0, -PI * 0.94, -PI * 0.06, 64, Color(sun, 0.48), 0.6, true)
+			for i in 16:
+				var p := Vector2(fposmod(23.74 * i, w), 34.0 + fposmod(i * 7.24, 21.0))
+				if p.x + 9.0 + i < source.x - 19.0 or p.x > source.x + 19.0:
+					draw_line(p, p + Vector2(9 + i, 0), Color(sun, 0.26), 0.5, true)
+		else:
+			draw_circle(source, 16.0, Color("b8f5ff"), true, -1.0, true)
+			draw_circle(source + Vector2(-4, -4), 16.0, Color("366584"), true, -1.0, true)
+			for i in 3:
+				draw_arc(source, 22.0 + 8.0 * i, -0.5 + i * 0.35, 3.7, 64, Color(sun, 0.25 - i * 0.06), 0.6, true)
+		for layer in 3:
+			var ridge := PackedVector2Array()
+			for i in 81:
+				var u0 := float(i) / 80.0
+				var rough := sin(u0 * 24.0 + layer * 3.7) * 4.5 + sin(i * 0.87 + layer) * 2.2 + sin(i * 9.0)
+				var height := (18.0 + rough) * absf(2.0 * u0 - 1.0)
+				ridge.append(Vector2(u0 * w, hy + 4.0 + layer * 9.0 - height * (1.0 if warm else 1.75)))
+			var mountain := ridge.duplicate()
+			mountain.append(Vector2(w, h))
+			mountain.append(Vector2(0.0, h))
+			draw_colored_polygon(mountain, night.lerp(horizon, 0.46 - 0.21 * layer))
+			draw_polyline(ridge, Color(sun, 0.18), 0.6, true)
+
+	func _disc(point: Vector2, radius: float, tint: Color, amount: float, pad: bool) -> void:
+		var ellipse := PackedVector2Array()
+		for i in 33:
+			var ang := TAU * float(i) / 32.0
+			ellipse.append(point + Vector2(cos(ang), sin(ang) * 0.44) * radius)
+		var poly := ellipse.slice(0, 32)
+		draw_colored_polygon(poly, Color(Color("201c28") if pad else tint.darkened(0.34), amount))
+		draw_polyline(ellipse, Color(tint, amount * 0.18), radius * 0.50, true)
+		draw_polyline(ellipse, Color(tint, amount), radius * 0.17, true)
+		draw_polyline(ellipse.slice(17, 26), Color(INK, amount), 0.65, true)
+
 	func _mania(w: float, h: float, a: float) -> void:
+		_sky(w, h, true)
 		var cx := w * 0.5
-		var y0 := -2.0
-		var ly := h - 15.0
-		var x_at := func(l: float, y: float) -> float:
-			return cx + (l - 2.0) * lerpf(16.0, 37.0, (y - y0) / (h - y0))
-		_quad(Vector2(x_at.call(0.0, y0), y0), Vector2(x_at.call(4.0, y0), y0),
-			Vector2(x_at.call(4.0, h), h), Vector2(x_at.call(0.0, h), h),
-			Color(0.060, 0.058, 0.056, 1.0), Color(0.150, 0.143, 0.132, 1.0))
-		var lane_col := [INK, col, col, INK]
-		var notes := [[0, 0.02], [2, 0.14], [1, 0.27], [3, 0.40], [1, 0.52], [0, 0.64], [2, 0.77], [3, 0.90]]
-		var ys := []
+		var y0 := 56.0
+		var ly := h - 20.0
+		var at := func(l: float, y: float) -> Vector2:
+			return Vector2(cx + (l - 2.0) * lerpf(6.5, 47.0, (y - y0) / (h - y0)), y)
+		# Leuchtende Boegen wie in der Eclipse-Welt.
+		for side in [-1.0, 1.0]:
+			for i in 6:
+				var k: float = pow(1.47, i) * 0.16
+				var rib := PackedVector2Array()
+				for j in 17:
+					var f := float(j) / 16.0
+					var dx: float = 14.5 + k * (85.0 + 18.0 * sin(f * PI) - 13.0 * f)
+					rib.append(Vector2(cx + side * dx, y0 + k * (94.0 - f * 116.0)))
+				var foot := rib[0]
+				var seam: Vector2 = at.call(0.0 if side < 0 else 4.0, foot.y)
+				draw_line(foot, seam, Color("59404a"), 4.0 * k, true)
+				draw_line(foot, seam, Color("f0ae65"), 0.85 * k, true)
+				draw_polyline(rib, Color("392839"), 7.0 * k, true)
+				draw_polyline(rib, Color("ffac56"), 2.4 * k, true)
+				draw_polyline(rib, Color("fff0cb"), 1.0 * k, true)
+				var tip := rib[16]
+				draw_line(tip - Vector2(2.4, 1.3) * k * Vector2(1, -side),
+						tip + Vector2(2.4, 1.3) * k * Vector2(1, -side), Color("fff0cb"), 1.6 * k, true)
+				draw_texture_rect(_bloom, Rect2(tip - Vector2.ONE * 9.0 * k, Vector2.ONE * 18.0 * k),
+						false, Color(AMBER, 0.47))
+		_quad(at.call(0.0, y0), at.call(4.0, y0), at.call(4.0, h), at.call(0.0, h),
+			Color("563233"), Color("110f1d"))
+		for i in 5:
+			var side: bool = i == 0 or i == 4
+			if side:
+				draw_line(at.call(i, y0), at.call(i, h), Color(AMBER, 0.26), 5.2, true)
+			draw_line(at.call(i, y0), at.call(i, h), Color(INK, 0.9 if side else 0.16), 1.0, true)
+		var notes := [[0, 0.02], [2, 0.14], [1, 0.27], [3, 0.40], [1, 0.54], [0, 0.67], [2, 0.80], [3, 0.92]]
 		var press := [0.0, 0.0, 0.0, 0.0]
-		for n in notes:
-			var t := fposmod(float(n[1]) + ph, 1.0)
-			var y := y0 + t * t * (h - y0 + 8.0) * 0.98 + t * 4.0
-			ys.append(y)
-			var l := int(n[0])
-			press[l] = maxf(press[l], clampf(1.0 - absf(y - ly - 3.0) / 11.0, 0.0, 1.0))
-		# Tasten-Licht: Saeule ueber der gedrueckten Spur.
-		for l in 4:
-			if press[l] > 0.01:
-				var c: Color = lane_col[l]
-				var yt := ly - 40.0
-				_quad(Vector2(x_at.call(float(l), yt), yt), Vector2(x_at.call(float(l) + 1.0, yt), yt),
-					Vector2(x_at.call(float(l) + 1.0, ly), ly), Vector2(x_at.call(float(l), ly), ly),
-					Color(c, 0.0), Color(c, 0.30 * press[l] * a))
-		for l in range(1, 4):
-			draw_line(Vector2(x_at.call(float(l), y0), y0), Vector2(x_at.call(float(l), h), h), Color(INK, 0.11), 1.0, true)
-		for l in [0.0, 4.0]:
-			draw_line(Vector2(x_at.call(l, y0), y0), Vector2(x_at.call(l, h), h), Color(INK, 0.50 * a), 1.4, true)
 		for i in notes.size():
 			var n: Array = notes[i]
-			var y: float = ys[i]
 			var t := fposmod(float(n[1]) + ph, 1.0)
-			var sc := lerpf(0.42, 1.0, clampf((y - y0) / (h - y0), 0.0, 1.0))
-			var nh := 8.0 * sc
-			var l := float(n[0])
-			var g := 2.4 * sc
-			var al := clampf(t * 9.0, 0.0, 1.0) * clampf((ly + 9.0 - y) / 7.0, 0.0, 1.0)
-			if al <= 0.01:
+			var y := lerpf(y0, ly, t * t)
+			var lane := int(n[0])
+			var pos: Vector2 = at.call(lane + 0.5, y)
+			var amount := smoothstep(0.0, 0.22, t) * a
+			var rad := lerpf(2.0, 12.0, t * t)
+			var hold := i == 4 or i == 1
+			var color: Color = AMBER if hold else INK
+			press[lane] = maxf(press[lane], smoothstep(0.90, 1.0, t))
+			if t < 0.018:
 				continue
-			var c: Color = lane_col[int(n[0])]
-			var tl := Vector2(x_at.call(l, y - nh) + g, y - nh)
-			var tr := Vector2(x_at.call(l + 1.0, y - nh) - g, y - nh)
-			var br := Vector2(x_at.call(l + 1.0, y) - g, y)
-			var bl := Vector2(x_at.call(l, y) + g, y)
-			draw_colored_polygon(PackedVector2Array([tl + Vector2(-0.8, 1.6), tr + Vector2(0.8, 1.6), br + Vector2(0.8, 2.2), bl + Vector2(-0.8, 2.2)]), Color(0, 0, 0, 0.45 * al))
-			_quad(tl, tr, br, bl, Color(c.lightened(0.10), al), Color(c.darkened(0.30), al))
-			draw_line(tl, tr, Color(c.lightened(0.55), al), 1.0, true)
-		# Tasten unter der Trefferlinie.
-		for l in 4:
-			var c: Color = lane_col[l]
-			var g := 1.6
-			var k0 := Color(0.105, 0.100, 0.094, 1.0).lerp(Color(c.darkened(0.35), 1.0), press[l] * 0.8)
-			_quad(Vector2(x_at.call(float(l), ly) + g, ly + 2.5), Vector2(x_at.call(float(l) + 1.0, ly) - g, ly + 2.5),
-				Vector2(x_at.call(float(l) + 1.0, h) - g, h), Vector2(x_at.call(float(l), h) + g, h),
-				k0, k0.darkened(0.35))
-		draw_line(Vector2(x_at.call(0.0, ly), ly), Vector2(x_at.call(4.0, ly), ly), Color(DARK, 0.8), 5.0, true)
-		draw_line(Vector2(x_at.call(0.0, ly), ly), Vector2(x_at.call(4.0, ly), ly), Color(AMBER, a), 2.4, true)
+			if hold:
+				var tail: Vector2 = at.call(lane + 0.5, maxf(y0, y - rad * 3.0))
+				var r := Vector2.RIGHT * rad * 0.6
+				_quad(tail - r * 0.6, tail + r * 0.6, pos + r, pos - r, Color(color, 0.44 * amount), Color(color, amount))
+				for side in [-1, 1]:
+					draw_line(tail + r * 0.6 * side, pos + r * side, Color(INK, 0.76 * amount), 0.9, true)
+			_disc(pos, rad, color, amount, false)
+		for i in 4:
+			var pos: Vector2 = at.call(i + 0.5, ly)
+			_disc(pos + Vector2(0, 2.2), 13.7, AMBER, 0.5, true)
+			_disc(pos, 13.2, INK.lerp(AMBER, press[i]), 0.95, true)
 
 	# Trace: farbiges Band je Richtung, Richtungspfeile ueber den Abschnitten, Kopf
 	# mit Bernstein-Spur.
 	func _trace(w: float, h: float, a: float) -> void:
 		var cx := w * 0.5
-		var oy := (h - BASE_H) * 0.5   # Linie senkrecht mittig
+		var oy := (h - BASE_H) * 0.5
+		_sky(w, h, false)
+		# Tiefenlinien wie Lichtspuren ueber dem Tal.
+		for j in 9:
+			var arc := PackedVector2Array()
+			for i in 51:
+				var x := w * i / 50.0
+				arc.append(Vector2(x, h * 0.77 + 3.6 * j + sin(i * 0.142 + j * 0.28) * 13.0))
+			draw_polyline(arc, Color(0.39, 0.88, 1.0, 0.22 - j * 0.018), 0.65, true)
 		var seg_col := [Color(0.96, 0.76, 0.36), Color(0.36, 0.80, 0.95), Color(0.56, 0.93, 0.70), Color(0.95, 0.44, 0.80)]
 		var seg_dir := [Vector2.RIGHT, Vector2.LEFT, Vector2.UP, Vector2.DOWN]
-		var n := 72
+		var n := 112
 		var pts := PackedVector2Array()
 		for i in n + 1:
 			var f := float(i) / float(n)
-			pts.append(Vector2(cx - 98.0 + 196.0 * f, oy + 53.0 + 14.0 * sin(f * 7.2 + 0.4) + 4.0 * sin(f * 14.0)))
-		var g := (0.06 + 0.86 * ph) * float(n)
+			pts.append(Vector2(cx - 125.0 + 250.0 * f, oy + 43.0 + 25.0 * sin(f * 8.0 + 2.8) - 7.0 * sin(f * 13.0)))
+		# Die gesamte Route bleibt beim Abfahren lesbar.
+		draw_polyline(pts, Color(0.03, 0.06, 0.13, 0.32), 14.5, true)
+		var g := (0.09 + 0.81 * ph) * float(n)
 		var hi := clampi(int(g), 1, n - 2)
 		var head := pts[hi].lerp(pts[hi + 1], clampf(g - float(hi), 0.0, 1.0))
 		var parts := []
@@ -806,13 +869,15 @@ class ModePreview extends Control:
 			if part.size() < 2:
 				continue
 			var c: Color = seg_col[s4]
+			draw_polyline(part, Color(c, a * 0.12), 17.0, true)
+			draw_polyline(part, Color(c, a * 0.18), 10.0, true)
 			draw_polyline(part, Color(c.darkened(0.30), a), 6.4, true)
 			draw_polyline(part, Color(c, a), 4.0, true)
 			draw_polyline(part, Color(c.lightened(0.45), 0.55 * a), 1.2, true)
 		# Abschnittsgrenzen: Querstrich, darueber der Richtungspfeil.
 		for s4 in range(1, 4):
 			var i := s4 * n / 4
-			if i <= hi:
+			if i <= hi + 3:
 				continue
 			var c: Color = seg_col[s4]
 			var q := pts[i]
@@ -834,9 +899,49 @@ class ModePreview extends Control:
 		done.append(head)
 		draw_polyline(done, Color(DARK, 0.9), 4.6, true)
 		draw_polyline(done, Color(AMBER, 0.9 * a), 2.2, true)
+		draw_texture_rect(_bloom, Rect2(head - Vector2.ONE * 24.0, Vector2.ONE * 48.0), false,
+				Color(AMBER, 0.67))
 		draw_circle(head, 9.6, Color(INK, 0.12), true, -1.0, true)
 		draw_arc(head, 9.6, 0.0, TAU, 40, Color(INK, 0.38 * a), 1.0, true)
 		_dot(head, 4.4, Color(1, 1, 1, 1), Color(1, 1, 1, 0.0))
+
+
+## Seidenfeine Wellen ab der Wortmarke, mit ruhiger Bewegung nur bei Wiedergabe.
+class MusicRibbon extends Control:
+	const STEPS := 120
+	var wave := PackedVector2Array()
+	var phase := 0.0
+	var bass := 0.0
+	var pulse := 0.0
+	var timer := 0.0
+
+	func _ready() -> void:
+		wave.resize(STEPS + 1)
+
+	func advance(delta: float, level: float, beat: float) -> void:
+		timer += delta
+		if timer < 1.0 / 30.0:
+			return
+		phase = fposmod(phase + timer * (0.48 + 0.38 * level), TAU)
+		timer = 0.0
+		bass = level
+		pulse = beat
+		queue_redraw()
+
+	func _draw() -> void:
+		var s := size
+		var pen := maxf(s.y / 126.0, 0.72)
+		for j in 13:
+			var k := j / 12.0
+			for i in STEPS + 1:
+				var t := float(i) / float(STEPS)
+				var amp := sin(PI * t) * (0.24 + 0.065 * bass + 0.038 * pulse)
+				var phi := 10.0 * t - phase + 1.85 * k
+				var y := 0.54 + amp * (sin(phi) + 0.42 * sin(18.0 * t + phase - k * 2.7))
+				wave[i] = Vector2(t * s.x, s.y * y)
+			var color: Color = UiTheme.ACCENT.lerp(UiTheme.TEXT, k * 0.78)
+			draw_polyline(wave, Color(color, (0.38 if j == 0 else 0.11) + 0.045 * pulse), pen, true)
+		draw_circle(wave[STEPS], pen * 2.8, UiTheme.ACCENT, true, -1.0, true)
 
 
 ## Logo-Buehne: Wortmarke als Textur, der Bernstein-Punkt der Spur-Marke atmet
@@ -994,16 +1099,17 @@ func _process(delta: float) -> void:
 	# Ein Puls fuer alles: exakt auf dem Beat (BeatClock). Ohne Taktdaten bleibt
 	# der Bass-Onset als Ersatz.
 	var pulse_k: float = _kick
-	if _beat_clock != null and playing and _beat_clock.bpm > 0.0:
+	if _beat_clock != null and playing:
 		# Position + Mix-Offset - Ausgabe-Latenz.
 		var t_ms: float = _music.get_playback_position() * 1000.0 + AudioServer.get_time_since_last_mix() * 1000.0 - AudioServer.get_output_latency() * 1000.0
 		_beat_clock.update(t_ms, delta)
-		pulse_k = _beat_clock.beat_env
+		if _beat_clock.bpm > 0.0:
+			pulse_k = _beat_clock.beat_env
 	_pulse = pulse_k
 	if is_instance_valid(_logo_stage):
 		_logo_stage.set_env(_pulse)
-	if is_instance_valid(_viz):
-		_viz.modulate.a = 0.75 + 0.25 * _pulse
+	if is_instance_valid(_viz) and playing:
+		_viz.advance(delta, bass_lvl, _pulse)
 	if _bg_mat != null:
 		_bg_mat.set_shader_parameter("bass", bass_lvl)
 		_bg_mat.set_shader_parameter("kick", _pulse)
@@ -1124,7 +1230,7 @@ func _rebuild_ui() -> void:
 	var d := v / _u
 	var x0 := floorf((d.x - GRID_W) * 0.5)
 	var st := menu_stack(d.y, BLOCK_H)
-	_build_visualizer_slot(d, x0)
+	_build_visualizer_slot(x0, st)
 	_build_logo(x0, st)
 	_build_buttons(x0, float(st.buttons_y))
 	_build_modes(x0 + COL_W + COL_GAP, float(st.buttons_y))
@@ -1160,7 +1266,7 @@ func _build_logo(x0: float, st: Dictionary) -> void:
 
 	# Unterzeile (Katakana, Systemfont mit CJK-Glyphen), daneben laeuft die
 	# Haarlinie bis zur rechten Rasterkante: sie traegt den Block darunter.
-	var sub := _label("オーメン・リズムの彼方へ", 15.0, UiTheme.DIM)
+	var sub := _label("オーメン・リズムの彼方へ", 15.0, UiTheme.DIM.lightened(0.14))
 	var jp_font := SystemFont.new()
 	jp_font.font_names = PackedStringArray(["Yu Gothic UI", "Meiryo", "MS Gothic", "Noto Sans CJK JP"])
 	sub.add_theme_font_override("font", jp_font)
@@ -1183,15 +1289,17 @@ const MENU_SUB_GAP := 22.0   # Logo -> Untertitel
 const MENU_BTN_GAP := 22.0   # Untertitel -> Knoepfe
 
 
-## Leises Spektrum am unteren Rand, in Schriftfarbe (keine zweite Farbe).
-func _build_visualizer_slot(d: Vector2, x0: float) -> void:
-	var viz := AudioVisualizer.new()
+## Die Kurve fuellt nur den freien Raum neben der Wortmarke.
+func _build_visualizer_slot(x0: float, st: Dictionary) -> void:
+	var viz := MusicRibbon.new()
 	viz.name = "Visualizer"
-	viz.color = Color(UiTheme.TEXT.r, UiTheme.TEXT.g, UiTheme.TEXT.b, 0.16)
 	viz.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_ui.add_child(viz)
-	_place(viz, x0, d.y - 64.0 - 72.0, GRID_W, 72.0)
+	var start := LOGO_SIZE.x * float(st.logo_scale) + 48.0
+	var height := LOGO_SIZE.y * float(st.logo_scale)
+	_place(viz, x0 + start, float(st.logo_y) - 14.0, GRID_W - start - 3.0, height + 28.0)
 	_viz = viz
+	_intro.append(viz)
 
 
 ## Laeuft gerade: oben rechts, ohne Karte. Cover, Zeile, Fortschritts-Haarlinie.
@@ -1450,13 +1558,17 @@ func _menu_button(text: String, primary: bool) -> Button:
 	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	b.clip_text = true
 	b.add_theme_font_override("font", _head_font)
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	var pad := _px(20.0)
 	var boxes := {}
 	if primary:
-		var fill := UiTheme.primary_fill()
+		var fill := UiTheme.primary_fill().lightened(0.04)
 		boxes = {"normal": _flat(fill, 4.0), "hover": _flat(fill.lightened(0.10), 4.0),
 			"pressed": _flat(fill.darkened(0.12), 4.0), "focus": _outline(UiTheme.TEXT, 6.0, 2.0, 3.0)}
-		b.add_theme_font_size_override("font_size", _fs(24.0))
+		var normal: StyleBoxFlat = boxes["normal"]
+		normal.shadow_color = Color(COL_ACCENT, 0.082)
+		normal.shadow_size = roundi(_px(10.0))
+		b.add_theme_font_size_override("font_size", _fs(26.0))
 		for k in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
 			b.add_theme_color_override(k, UiTheme.ON_ACCENT)
 	else:
@@ -1467,7 +1579,7 @@ func _menu_button(text: String, primary: bool) -> Button:
 		for k in boxes:
 			var sb: StyleBoxFlat = boxes[k]
 			sb.border_width_bottom = maxi(roundi(_u), 1)
-			sb.border_color = UiTheme.LINE
+			sb.border_color = Color(t, 0.075)
 		b.add_theme_font_size_override("font_size", _fs(18.0))
 		b.add_theme_color_override("font_color", t)
 		b.add_theme_color_override("font_disabled_color", UiTheme.DIM)
@@ -1502,6 +1614,7 @@ func _build_modes(x0: float, y0: float) -> void:
 func _mode_tile(mode: String) -> Button:
 	var b := Button.new()
 	b.name = "Mode" + mode.capitalize()
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	b.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	b.text = ""
 	var s := UiTheme.SURFACE
@@ -1543,7 +1656,6 @@ func _fill_tile(b: Button, mode: String) -> void:
 	pv.u = _u
 	var bw := 1.0 / _u * maxf(roundf(_u), 1.0)
 	pv.zoom = (TILE_W - 2.0 * bw) / ModePreview.BASE_W
-	pv.col = ModeBadge.color(mode)
 	pv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(pv)
 	_place(pv, bw, bw, TILE_W - 2.0 * bw, PREVIEW_H)
@@ -1552,11 +1664,11 @@ func _fill_tile(b: Button, mode: String) -> void:
 	b.mouse_exited.connect(upd)
 	b.focus_entered.connect(upd)
 	b.focus_exited.connect(upd)
-	var title := _label(_mode_title(mode), 22.0, UiTheme.TEXT, true)
+	var title := _label(_mode_title(mode), 24.0, UiTheme.TEXT, true)
 	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	_place(title, 20.0, PREVIEW_H + 14.0, TILE_W - 40.0, 28.0)
-	var sub := _label(_mode_sub_text(mode), 14.0, UiTheme.DIM)
+	var sub := _label(_mode_sub_text(mode), 14.0, UiTheme.DIM.lightened(0.19))
 	sub.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	sub.clip_text = true
 	sub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
