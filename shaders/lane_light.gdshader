@@ -17,9 +17,10 @@ void fragment() {
 	float x = abs(UV.x - 0.5) * 2.0;                // 0 Mitte, 1 Rand
 	// Streifen verjuengt sich nach hinten, weiche Kanten.
 	float half_w = mix(1.0, 0.45, clamp(along / reach, 0.0, 1.0));
-	float side = 1.0 - smoothstep(half_w * 0.35, half_w, x);
-	float pulse = 0.65 + 0.35 * beat;
-	float a = fade * side * pulse * intensity * max_alpha;
+	float side = 1.0 - smoothstep(half_w * 0.15, half_w, x);
+	float rail = 1.0 - smoothstep(0.022, 0.10 + fwidth(x), abs(x - 0.87));
+	float pulse = 0.48 + 0.52 * beat;
+	float a = fade * (0.38 * side + rail * pulse) * intensity * max_alpha;
 	ALBEDO = lane_color.rgb;
 	ALPHA = clamp(a, 0.0, max_alpha);
 }

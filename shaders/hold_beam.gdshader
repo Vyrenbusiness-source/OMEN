@@ -28,8 +28,7 @@ uniform float brightness = 1.0;   // 1 normal, ~1.12 gehalten
 uniform float desat = 0.0;        // 0 farbig .. 1 grau (losgelassen)
 uniform float beat = 0.0;         // Atmen 0..1 (max +2 %)
 uniform float body_alpha = 0.92;  // Deckung Koerper
-// Alt-Uniforms (ohne Wirkung, nur damit bestehende Aufrufer nicht brechen).
-uniform float flow_speed = 0.0;
+// Position aus der BeatClock, auch bei Tempowechseln ohne eigene Zeitbasis.
 uniform float pulse = 0.0;
 uniform float flow_pos = 0.0;
 
@@ -72,10 +71,17 @@ void fragment() {
 		vis = smoothstep(cut_radius - ah, cut_radius + ah, dh);
 	}
 
-	// Koerper: flache Farbe, sanfte Woelbung quer.
+	// Lichtleiter: zwei geschliffene Kanten, ein transparenterer Kern.
 	float across = clamp(abs(p.x) / r, 0.0, 1.0);
-	vec3 body = beam_color.rgb * (0.78 - 0.10 * across * across);
-	vec3 light = mix(beam_color.rgb, vec3(1.0), 0.45);
+	float facet = smoothstep(0.44, 0.64, across) - smoothstep(0.65, 0.86, across);
+	float held = step(1.05, brightness);
+	float phase = p.y * 0.25 + flow_pos;
+	float resolved = 1.0 - smoothstep(0.04, 0.22, fwidth(phase));
+	float wave = 1.0 - smoothstep(0.0, 0.19, abs(fract(phase + 0.5) - 0.5));
+	float trace = wave * resolved * pulse * (0.28 + 0.72 * held) * (1.0 - desat);
+	vec3 body = beam_color.rgb * (0.45 - 0.26 * across + 0.44 * facet);
+	vec3 light = mix(beam_color.rgb, vec3(1.0), 0.32);
+	body += light * (0.18 + 0.48 * facet) * trace;
 
 	// Lichtverlauf direkt hinter dem Ring (weich, keine Kante).
 	float from_head = max(p.y - cut_radius, 0.0);
@@ -89,16 +95,22 @@ void fragment() {
 	float tail_c = max(len - r, r);
 	float in_tail = step(tail_c, p.y) * (1.0 - smoothstep(0.0, r, length(vec2(p.x, p.y - tail_c))));
 	col = mix(col, light, 0.30 * in_tail * (1.0 - border));
+	// Abschlussmarke an der runden Kappe. Keine weiteren Striche auf dem Weg.
+	float end_d = abs((len - p.y) / r - 1.12 - 0.34 * across);
+	float end_aa = max(fwidth(end_d), 0.001);
+	float end_mark = (1.0 - smoothstep(0.10, 0.16 + end_aa, end_d))
+			* (1.0 - smoothstep(0.46, 0.65, across)) * (1.0 - smoothstep(0.22, 0.85, end_aa));
+	col = mix(col, mix(light, vec3(1.0), 0.42), end_mark);
 
 	// Gehalten (brightness > 1.05): Koerper leuchtet im Takt deutlich auf.
-	float beat_gain = mix(0.02, 0.22, step(1.05, brightness));
+	float beat_gain = mix(0.02, 0.18, held) * pulse;
 	col *= brightness * (1.0 + beat_gain * clamp(beat, 0.0, 1.0));
 	// Losgelassen: klar grau (Helligkeit vom Farbwert entkoppelt).
 	float lum = dot(col, vec3(0.299, 0.587, 0.114));
-	col = mix(col, vec3(lum * 0.62 + 0.06), clamp(desat, 0.0, 1.0));
+	col = mix(col, vec3(0.78, 0.84, 0.96) * (lum * 0.40 + 0.07), clamp(desat, 0.0, 1.0));
 
 	// Dunkle Aussenkontur (Notenfarbe abgedunkelt, halbtransparent).
-	vec3 edge_col = beam_color.rgb * 0.12;
+	vec3 edge_col = mix(beam_color.rgb, vec3(0.15), desat) * 0.12;
 	float a_body = mix(body_alpha, 1.0, border);
 	a_body *= mix(1.0, 0.8, clamp(desat, 0.0, 1.0));
 	float a_edge = (halo - inside) * 0.45;

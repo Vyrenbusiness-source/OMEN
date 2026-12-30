@@ -31,6 +31,7 @@ uniform float approach: hint_range(0.0, 1.0) = 0.0;
 // Nur Mania 3D: geschliffener Rand und eingelassene Tastenmitte.
 uniform bool beveled = false;
 uniform bool receptor = false;
+uniform bool latched = false;
 
 const float R_CORE = 0.70;   // Kern bis hier, danach Ring
 const float R_RING = 0.93;   // Aussenkante Ring
@@ -97,15 +98,22 @@ void fragment() {
 		vec3 polished = rim * (0.50 + 0.41 * face + 0.17 * top);
 		polished += mix(rim, vec3(1.0), 0.72) * glint * (0.20 + 0.52 * top);
 		rim = mix(rim, polished, detail);
-		if (receptor) {
+		if (receptor || latched) {
 			// Rauchglas fuer den Tastenbuchstaben, schmale Indexstriche im Ring.
 			float tick = 1.0 - smoothstep(0.016, 0.038, min(abs(p.x), abs(p.y)));
 			rim = mix(rim, vec3(0.95), tick * face * 0.8);
 			core = vec3(0.005, 0.008, 0.021) + base_color.rgb * (0.026 + 0.12 * d * d);
 			core += base_color.rgb * (0.16 * smoothstep(0.58, 0.70, d));
-			fill = 0.91;
+			fill = 0.98;
+			if (latched) {
+				rim *= 0.84 + 0.16 * beat;
+			}
 		} else {
-			core *= 1.0 + detail * (0.30 * top - 0.12);
+			// Getoentes Glas mit schmalem Reflex, klare Silhouette in der Ferne.
+			float sheen = 1.0 - smoothstep(0.0, 0.16, abs(p.y + 0.40 - 0.18 * p.x));
+			core *= 1.0 + detail * (0.36 * top - 0.22);
+			core += detail * (0.11 * sheen + 0.06 * glint);
+			fill = mix(0.68, 0.48, detail);
 		}
 	}
 	float ea = edge_a * max(fill, 0.4);

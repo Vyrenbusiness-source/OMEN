@@ -22,7 +22,7 @@ var _mat: ShaderMaterial
 var _width := 0.8
 var _body_w := 0.65
 var _cut := 0.46
-var _state := 0
+var _state := -1
 var _last_len := -1.0
 var _last_sign := 0.0
 
@@ -39,6 +39,7 @@ func setup(width: float, color: Color = Color(1.0, 0.62, 0.22),
 	pm.size = Vector2(1, 1)
 	mesh = pm
 	_mat = ShaderMaterial.new()
+	_state = -1
 	_mat.shader = load("res://shaders/hold_beam.gdshader")
 	_mat.set_shader_parameter("beam_color", color)
 	_mat.set_shader_parameter("width", _width)
@@ -68,6 +69,8 @@ func set_span(z_head: float, z_tail: float, x: float, y: float) -> void:
 		_mat.set_shader_parameter("head_sign", sgn)
 
 func set_state(state: int) -> void:
+	if _state == state:
+		return
 	_state = state
 	match state:
 		STATE_HELD:
@@ -78,8 +81,10 @@ func set_state(state: int) -> void:
 		_:
 			_set_look(1.0, 0.0, _cut, 0.18)
 
-func set_beat(beat_env: float) -> void:
+func set_beat(beat_env: float, phase: float = 0.0, fx: float = 1.0) -> void:
 	_mat.set_shader_parameter("beat", clampf(beat_env, 0.0, 1.0))
+	_mat.set_shader_parameter(&"flow_pos", phase)
+	_mat.set_shader_parameter(&"pulse", fx)
 
 func _set_look(bright: float, desat: float, cut: float, glow: float) -> void:
 	_mat.set_shader_parameter("brightness", bright)

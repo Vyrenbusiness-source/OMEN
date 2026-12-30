@@ -9,10 +9,8 @@ extends Node3D
 const SPARK_POOL := 96
 const BRIGHT_CAP := 0.75     # Obergrenze Helligkeit (grell tut weh)
 const CALM_CAP := 0.5        # Themen-Welten: nie heller als eine Note
-const CALM_RING := 0.26      # Ring-Staerke MAX; 300 etc. kleiner
-const LANE_TIME := 0.25
-const RING_TIME := 0.18
-const LANE_LEN := 22.0
+const CALM_RING := 0.48      # Ring-Staerke MAX; 300 etc. kleiner
+const RING_TIME := 0.235
 
 const RING_CODE := "
 shader_type spatial;
@@ -23,33 +21,13 @@ uniform float strength = 0.6;
 void fragment() {
 	vec2 p = UV * 2.0 - 1.0;
 	float d = length(p);
-	float r = mix(0.22, 0.62, 1.0 - pow(1.0 - t, 2.0));
+	float r = mix(0.57, 0.98, 1.0 - (1.0 - t) * (1.0 - t));
 	float aa = max(fwidth(d), 0.001);
-	float ring = 1.0 - smoothstep(0.02, 0.02 + aa * 1.5, abs(d - r));
-	// UV.y >= 0.5 = Kamera-Seite der Linie (Quad um -90 Grad gedreht).
-	float near_side = smoothstep(0.49, 0.53, UV.y);
-	float a = ring * near_side * (1.0 - t) * (1.0 - t) * strength;
-	ALBEDO = col * a;
-	ALPHA = 1.0;
-}
-"
-
-const LANE_CODE := "
-shader_type spatial;
-render_mode unshaded, blend_add, depth_draw_never, cull_disabled;
-uniform vec3 col = vec3(0.6, 0.9, 1.0);
-uniform float t = 1.0;
-uniform float strength = 0.5;
-void fragment() {
-	// UV.y: 1 = Abfanglinie (nach Rotation unten am Quad), 0 = Horizont.
-	float head = 1.0 - pow(t, 0.7);
-	float behind = UV.y - head;
-	float tail = smoothstep(0.0, 0.25, behind) * smoothstep(0.45, 0.25, behind);
-	float front = smoothstep(0.03, 0.0, abs(behind));
-	float across = smoothstep(1.0, 0.2, abs(UV.x * 2.0 - 1.0));
-	float fade = (1.0 - t) * (0.3 + 0.7 * UV.y);
-	float a = (tail * 0.35 + front) * across * fade * strength;
-	ALBEDO = col * a;
+	float ring = 1.0 - smoothstep(0.008, 0.013 + aa, abs(d - r));
+	float spill = 1.0 - smoothstep(0.0, 0.15, abs(d - r));
+	float near_side = smoothstep(-0.15, 0.26, p.y);
+	float fade = (1.0 - t) * (1.0 - t);
+	ALBEDO = col * (ring * 1.8 + spill * 0.34) * near_side * strength * fade;
 	ALPHA = 1.0;
 }
 "
@@ -75,15 +53,15 @@ var _cursor := 0
 var _rings: Array[MeshInstance3D] = []
 var _ring_mats: Array[ShaderMaterial] = []
 var _ring_t := PackedFloat32Array()
-var _lanes: Array[MeshInstance3D] = []
-var _lane_mats: Array[ShaderMaterial] = []
-var _lane_t := PackedFloat32Array()
+var _scale := 1.0
 var _rng := RandomNumberGenerator.new()
 var _ready_ok := false
 
 
 ## world: Welt-Name (optional). Leer = aus der Linienfarbe der Palette erkannt.
-func setup(rail_x: Array[float], z_line: float, road_y: float, theme: Color, world: String = "") -> void:
+func setup(rail_x: Array[float], z_line: float, road_y: float, theme: Color,
+		world: String = "", note_scale: float = 1.0) -> void:
+	_scale = note_scale
 	_detect_calm(theme, world)
 	_rail_x = rail_x
 	_z_line = z_line
@@ -155,59 +133,37 @@ func _build() -> void:
 
 	var ring_shader := Shader.new()
 	ring_shader.code = RING_CODE
-	var lane_shader := Shader.new()
-	lane_shader.code = LANE_CODE
 	var n := _rail_x.size()
 	_ring_t.resize(n)
-	_lane_t.resize(n)
 	_rings.clear()
 	_ring_mats.clear()
-	_lanes.clear()
-	_lane_mats.clear()
 	for i in n:
 		_ring_t[i] = 1.0
-		_lane_t[i] = 1.0
 		var rm := ShaderMaterial.new()
 		rm.shader = ring_shader
 		var rq := QuadMesh.new()
-		rq.size = Vector2(1.0, 1.0) if _calm else Vector2(1.5, 1.5)
+		rq.size = Vector2.ONE * 2.08 * _scale
 		var ri := MeshInstance3D.new()
 		ri.mesh = rq
 		ri.material_override = rm
 		ri.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		ri.position = Vector3(_rail_x[i], _road_y + 0.04, _z_line)
+		ri.position = Vector3(_rail_x[i], _road_y + 0.285, _z_line)
 		ri.rotation_degrees = Vector3(-90, 0, 0)
 		ri.visible = false
 		add_child(ri)
 		_rings.append(ri)
 		_ring_mats.append(rm)
 
-		var lm := ShaderMaterial.new()
-		lm.shader = lane_shader
-		var lq := QuadMesh.new()
-		lq.size = Vector2(0.9, LANE_LEN)
-		var li := MeshInstance3D.new()
-		li.mesh = lq
-		li.material_override = lm
-		li.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		li.position = Vector3(_rail_x[i], _road_y + 0.03, _z_line - LANE_LEN * 0.5)
-		li.rotation_degrees = Vector3(-90, 0, 0)
-		li.visible = false
-		add_child(li)
-		_lanes.append(li)
-		_lane_mats.append(lm)
-
-
 ## quality: 0 MAX, 1 300, 2 200, 3 100, 4 50, 5 Miss.
-func spark(column: int, quality: int) -> void:
-	if not _ready_ok or column < 0 or column >= _rail_x.size() or quality >= 5:
+func spark(column: int, quality: int, fx: float = 1.0) -> void:
+	if not _ready_ok or column < 0 or column >= _rail_x.size() or quality >= 5 or fx <= 0.0:
 		return
 	var count := 0
 	var ring := 0.0
 	match quality:
 		0:
-			count = 6
-			ring = 0.45
+			count = 8
+			ring = 0.68
 		1:
 			count = 4
 		2:
@@ -229,22 +185,20 @@ func spark(column: int, quality: int) -> void:
 			_:
 				count = 0
 				ring = 0.0
-	var origin := Vector3(_rail_x[column], _road_y + 0.12, _z_line)
-	var side := -1.0 if column < _rail_x.size() / 2 else 1.0
+	var origin := Vector3(_rail_x[column], _road_y + 0.28, _z_line)
+	count = ceili(count * fx)
 	var col := _lighten(_theme, 0.2 if quality == 0 else 0.1)
 	for k in count:
 		var i := _cursor
 		_cursor = (_cursor + 1) % SPARK_POOL
-		# Flach: seitlich nach aussen und zur Kamera (+z), kaum nach oben,
-		# nie nach -z -> bleibt im Bild an/unterhalb der Abfanglinie.
-		_vel[i] = Vector3(
-			side * _rng.randf_range(0.2, 1.1) + _rng.randf_range(-0.4, 0.4),
-			_rng.randf_range(0.15, 0.55),
-			_rng.randf_range(1.0, 2.2))
-		_pos[i] = origin + Vector3(_rng.randf_range(-0.15, 0.15), 0.0, 0.15)
-		_life0[i] = _rng.randf_range(0.16, 0.26) * (0.7 if _calm else 1.0)
+		# Faecher am Vorderrand der Fassung, die Mitte bleibt lesbar.
+		var angle := PI * (k + _rng.randf_range(0.18, 0.82)) / count
+		var radial := Vector3(cos(angle), 0.0, sin(angle)) * _scale
+		_vel[i] = radial * _rng.randf_range(1.3, 2.7) + Vector3.UP * _rng.randf_range(0.65, 1.7)
+		_pos[i] = origin + radial * 0.60
+		_life0[i] = _rng.randf_range(0.16, 0.29)
 		_life[i] = _life0[i]
-		_size[i] = _rng.randf_range(0.05, 0.09) * (1.0 if quality == 0 else 0.8) * (0.7 if _calm else 1.0)
+		_size[i] = _rng.randf_range(0.064, 0.102) * _scale * (1.0 if quality == 0 else 0.8)
 		if _calm:
 			_tint[i] = col * (0.55 if quality == 0 else 0.42)
 		else:
@@ -252,7 +206,7 @@ func spark(column: int, quality: int) -> void:
 	if ring > 0.0:
 		_ring_t[column] = 0.0
 		_ring_mats[column].set_shader_parameter("col", _vec(_lighten(_theme, 0.25)))
-		_ring_mats[column].set_shader_parameter("strength", minf(ring, CALM_CAP if _calm else BRIGHT_CAP))
+		_ring_mats[column].set_shader_parameter("strength", minf(ring * fx, CALM_CAP if _calm else BRIGHT_CAP))
 		_rings[column].visible = true
 
 
@@ -293,8 +247,3 @@ func update(delta: float) -> void:
 			_ring_mats[i].set_shader_parameter("t", _ring_t[i])
 			if _ring_t[i] >= 1.0:
 				_rings[i].visible = false
-		if _lane_t[i] < 1.0:
-			_lane_t[i] = minf(1.0, _lane_t[i] + delta / LANE_TIME)
-			_lane_mats[i].set_shader_parameter("t", _lane_t[i])
-			if _lane_t[i] >= 1.0:
-				_lanes[i].visible = false

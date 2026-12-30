@@ -63,9 +63,11 @@ var _ct := 99.0
 var _combo_out := false
 var _beat_env := 0.0
 var _line_y := -1.0
+var _below_pads := false
 
 
-func setup(theme: Color) -> void:
+func setup(theme: Color, below_pads: bool = false) -> void:
+	_below_pads = below_pads
 	_theme = theme
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -134,6 +136,28 @@ func _layout() -> void:
 	var vs := get_viewport_rect().size
 	var ly := _line_y if _line_y >= 0.0 else vs.y * 0.84
 	var cx := vs.x * 0.5
+	if _below_pads:
+		# Eine Zeile zwischen Pads und Fehlerleiste. Die Leseflaeche bleibt frei.
+		var px := clampi(roundi(vs.y * 0.041), 18, 40)
+		var row_y := vs.y - 31.0 - px * 0.47
+		var half := px * 3.6
+		var box := Vector2(half, 60.0)
+		_combo.add_theme_font_size_override("font_size", px)
+		_combo.add_theme_constant_override("outline_size", 4)
+		_combo.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		_combo.size = box
+		_combo.position = Vector2(cx - half - 7.0, row_y - 30.0)
+		_combo.pivot_offset = Vector2(half, 30)
+		for l in _judges:
+			l.add_theme_font_size_override("font_size", roundi(px * 0.86))
+			l.add_theme_constant_override("outline_size", 4)
+			l.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+			l.size = box
+			l.position = Vector2(cx + 7.0, row_y - 30.0)
+			l.pivot_offset = Vector2(0, 30)
+		_early.position = Vector2(cx + px * 3.4, row_y) - BOX * 0.5
+		_late.position = _early.position
+		return
 	var jy := ly - judge_gap
 	for l in _judges:
 		l.position = Vector2(cx, jy) - BOX * 0.5
@@ -152,7 +176,7 @@ func show_judge(quality: int, offset_ms: float) -> void:
 	var l := _judges[quality]
 	l.visible = true
 	l.modulate.a = 1.0
-	l.scale = Vector2.ONE * POP_FROM
+	l.scale = Vector2.ONE * (1.09 if _below_pads else POP_FROM)
 	_early.visible = false
 	_late.visible = false
 	_sub = null
@@ -176,7 +200,7 @@ func set_combo(combo: int) -> void:
 	var grew := combo > _combo_val
 	_combo_val = combo
 	_combo_out = false
-	_combo.text = str(combo)
+	_combo.text = str(combo) + ("×" if _below_pads else "")
 	_combo.visible = true
 	_combo.modulate.a = 0.94
 	var glow := combo >= COMBO_GLOW_FROM
@@ -201,7 +225,7 @@ func _process(delta: float) -> void:
 		var l := _judges[_active]
 		var p := clampf(_jt / POP_S, 0.0, 1.0)
 		var e := 1.0 - pow(1.0 - p, 3.0)
-		l.scale = Vector2.ONE * lerpf(POP_FROM, 1.0, e)
+		l.scale = Vector2.ONE * lerpf(1.09 if _below_pads else POP_FROM, 1.0, e)
 		var a := 1.0
 		if _jt > HOLD_S:
 			a = 1.0 - clampf((_jt - HOLD_S) / FADE_S, 0.0, 1.0)

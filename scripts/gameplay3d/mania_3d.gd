@@ -23,9 +23,9 @@ const PAD_Y := 0.30
 # Ring-Helligkeit: Ruhe unter der Glow-Schwelle (0.92), Druck nur leicht drueber.
 const PAD_IDLE := 0.85
 const PAD_PRESS := 0.35
-const PAD_MAX_SCALE := 1.15
+const PAD_MAX_SCALE := 1.055
 # Leuchtfleck unter Noten (vorher 0.9 / Lock 1.6 -> ueberstrahlte Muster).
-const NOTE_GLOW := 0.34
+const NOTE_GLOW := 0.21
 ## Obergrenze der Streckenrand-Emission in Themen-Welten (Galaxie/Neon frei).
 const EDGE_MAX_THEMED := 1.15
 ## Themen-Welten (Nutzer: goldene Eklipse-Waende fast weiss): Rand-/Wandbaender
@@ -144,9 +144,9 @@ var _kiai_sweeps: Array = []
 var _pad_groove: Array[float] = []
 var _pad_groove_col: Array[Color] = []
 var _pad_dark: Array[float] = []
-var _max_rings: Array[MeshInstance3D] = []
-var _max_ring_mats: Array[ShaderMaterial] = []
-var _max_ring_t: Array[float] = []
+var _socket_mats: Array[ShaderMaterial] = []
+var _hold_progress := PackedFloat32Array()
+var _release_pulse := PackedFloat32Array()
 var _ember_mat: ShaderMaterial
 
 # Replay: Aufnahme jeder Runde + zeitgenaue Wiedergabe.
@@ -342,7 +342,7 @@ var _beat_env := 0.0
 var _beat_player: AudioStreamPlayer
 # Lane-Highlight (gedrueckte Spur leuchtet) + Judgement-Farbe der Pads.
 var _lane_held: Array[bool] = [false, false, false, false]
-var _lane_glow_mats: Array = []
+var _lane_light: LaneLight
 var _pad_judge_col: Array = []
 # Multiplayer: Live-Scoreboard (links) + Sende-Takt + Endscreen-Rangliste.
 var _mp_board: Control
@@ -468,7 +468,7 @@ func _ready() -> void:
 		_build_playfield_2d()
 	_sparks = HitSparks.new()
 	_world.add_child(_sparks)
-	_sparks.setup(RAIL_X, Z_LINE, ROAD_Y, _theme_col)
+	_sparks.setup(RAIL_X, Z_LINE, ROAD_Y, _theme_col, _world_theme, _note_k)
 	_setup_mines()
 	_skill_fx = SkillFx.new()
 	_world.add_child(_skill_fx)
@@ -984,17 +984,15 @@ func _build_world() -> void:
 		_fire_mats.append(fmat)
 		_world.add_child(fmesh)
 
-	# Receptor-Pads auf der Linie + Tasten-Labels davor.
-	var lane_grad := Gradient.new()
-	lane_grad.set_color(0, Color(1, 1, 1, 0.0))
-	lane_grad.set_color(1, Color(1, 1, 1, 1.0))
-	lane_grad.add_point(0.55, Color(1, 1, 1, 0.25))
-	var lane_fade := GradientTexture2D.new()
-	lane_fade.gradient = lane_grad
-	lane_fade.width = 4
-	lane_fade.height = 128
-	lane_fade.fill_from = Vector2(0, 0)
-	lane_fade.fill_to = Vector2(0, 1)
+	# Der Sockel endet unter dem flachen Ring. Noten und Trefferebene bleiben gleich.
+	var socket := CylinderMesh.new()
+	socket.radial_segments = 64
+	socket.top_radius = 0.615 * _note_k
+	socket.bottom_radius = 0.655 * _note_k
+	socket.height = PAD_Y - 0.025
+	_hold_progress.resize(RAIL_X.size())
+	_release_pulse.resize(RAIL_X.size())
+	var lane_colors: Array[Color] = []
 	for i in RAIL_X.size():
 		# Receptor = exakt die Notenform: gleiches Quad (PAD_SIZE), gleicher
 		# Shader (note_disc, mit dunkler Tastenmitte), knapp unter der
@@ -1024,53 +1022,19 @@ func _build_world() -> void:
 		_pad_groove.append(0.0)
 		_pad_groove_col.append(_pad_color(i))
 		_pad_dark.append(0.0)
-		# MAX-Ring: duenner Ring unter dem Pad (unter Noten und Linie gezeichnet),
-		# weitet sich bei MAX kurz auf und verglimmt.
-		var mr := MeshInstance3D.new()
-		var mrq := QuadMesh.new()
-		mrq.size = Vector2(PAD_SIZE, PAD_SIZE) * _note_k
-		mr.mesh = mrq
-		mr.rotation_degrees = Vector3(-90, 0, 0)
-		mr.position = Vector3(RAIL_X[i], ROAD_Y + PAD_Y - 0.03, Z_LINE)
-		var mrm := ShaderMaterial.new()
-		mrm.shader = _note_shader
-		mrm.set_shader_parameter("base_color", _pad_color(i))
-		mrm.set_shader_parameter("rim_color", _pad_color(i))
-		mrm.set_shader_parameter("fill_alpha", 0.0)
-		mrm.set_shader_parameter("halo_strength", 0.35)
-		mrm.set_shader_parameter("rim_boost", 0.0)
-		mrm.set_shader_parameter("master_alpha", 0.0)
-		mrm.render_priority = -2
-		mr.material_override = mrm
-		mr.visible = false
-		_world.add_child(mr)
-		_max_rings.append(mr)
-		_max_ring_mats.append(mrm)
-		_max_ring_t.append(0.0)
-
-		# Lane-Highlight: transparente Bahn, leuchtet solange die Taste
-		# gedrueckt ist (Standard-Mania-Feedback).
-		var lg := MeshInstance3D.new()
-		var lq := QuadMesh.new()
-		# Exakt von der Hit-Linie bis zum Horizont — vorher fehlten vorne
-		# ~3 Einheiten, der Balken "startete" sichtbar hinter dem Ring.
-		# Breite = Ring-Aussendurchmesser; liegt flach auf der Bahn und laeuft
-		# damit exakt mit den Schienen zum Fluchtpunkt (perspektivisch).
-		lq.size = Vector2(PAD_SIZE * 0.93 * _note_k, absf(Z_FAR - Z_LINE))
-		lg.mesh = lq
-		lg.rotation_degrees = Vector3(-90, 0, 0)
-		lg.position = Vector3(RAIL_X[i], ROAD_Y + 0.006, (Z_LINE + Z_FAR) * 0.5)
-		var lgm := StandardMaterial3D.new()
-		lgm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		lgm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		var lane_c := _pad_color(i)
-		lgm.albedo_color = Color(lane_c.r, lane_c.g, lane_c.b, 0.0)
-		# Verlauf: am Receptor sichtbar, zum Horizont hin weg (UV v=0 = fern).
-		lgm.albedo_texture = lane_fade
-		lgm.render_priority = -3
-		lg.material_override = lgm
-		_world.add_child(lg)
-		_lane_glow_mats.append(lgm)
+		if not _2d:
+			var base := MeshInstance3D.new()
+			base.mesh = socket
+			base.position = Vector3(RAIL_X[i], ROAD_Y + socket.height * 0.5, Z_LINE)
+			base.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var shell := ShaderMaterial.new()
+			shell.shader = preload("res://shaders/pad_socket.gdshader")
+			shell.set_shader_parameter(&"top_radius", socket.top_radius)
+			shell.set_shader_parameter(&"height", socket.height)
+			base.material_override = shell
+			_world.add_child(base)
+			_socket_mats.append(shell)
+			lane_colors.append(_pad_color(i))
 		_pad_judge_col.append(_pad_color(i))
 
 		var label := Label3D.new()
@@ -1100,6 +1064,10 @@ func _build_world() -> void:
 		label.position = Vector3(RAIL_X[i], ROAD_Y + PAD_Y + (0.12 if is_punct else 0.0) * _note_k, Z_LINE)
 		_world.add_child(label)
 
+	if not _2d:
+		_lane_light = LaneLight.new()
+		_world.add_child(_lane_light)
+		_lane_light.setup(RAIL_X, Z_LINE, Z_FAR, ROAD_Y, lane_colors, _note_k)
 	_build_ship()
 	_build_horizon()
 	_build_starfield()
@@ -1746,6 +1714,7 @@ func _on_note_spawned(index: int) -> void:
 	glow.mesh = q
 	var gm := ShaderMaterial.new()
 	gm.shader = _glow_shader
+	gm.render_priority = -2
 	gm.set_shader_parameter("base_color", col)
 	gm.set_shader_parameter("intensity", NOTE_GLOW * (0.5 if clean else 1.0))
 	glow.material_override = gm
@@ -1774,6 +1743,7 @@ func _on_note_spawned(index: int) -> void:
 	spot.mesh = sq2
 	var sm2 := ShaderMaterial.new()
 	sm2.shader = _glow_shader
+	sm2.render_priority = -2
 	sm2.set_shader_parameter("base_color", col)
 	sm2.set_shader_parameter("intensity", 0.06 if clean else 0.10)
 	spot.material_override = sm2
@@ -1781,19 +1751,21 @@ func _on_note_spawned(index: int) -> void:
 	spot.position = Vector3(0, -0.30, 0)
 	root.add_child(spot)
 
-	# Kometen-Schweif: gestreckter Glow hinter der Drohne (Speed-Gefuehl).
-	var trail := MeshInstance3D.new()
-	var trail_q := QuadMesh.new()
-	trail_q.size = Vector2(0.55, 1.7)
-	trail.mesh = trail_q
-	var trail_m := ShaderMaterial.new()
-	trail_m.shader = _glow_shader
-	trail_m.set_shader_parameter("base_color", col)
-	trail_m.set_shader_parameter("intensity", 0.18 if clean else 0.35)
-	trail.material_override = trail_m
-	trail.rotation_degrees = Vector3(-90, 0, 0)
-	trail.position = Vector3(0, -0.05, -1.05)
-	root.add_child(trail)
+	# Nur kurze Noten brauchen eine Spur. Beim Hold bildet der Strahl selbst den Schweif.
+	if not obj.is_hold and not clean:
+		var trail := MeshInstance3D.new()
+		var trail_q := QuadMesh.new()
+		trail_q.size = Vector2(0.44, 1.5)
+		trail.mesh = trail_q
+		var trail_m := ShaderMaterial.new()
+		trail_m.shader = _glow_shader
+		trail_m.render_priority = -2
+		trail_m.set_shader_parameter("base_color", col)
+		trail_m.set_shader_parameter("intensity", 0.19 * _fx_level())
+		trail.material_override = trail_m
+		trail.rotation_degrees = Vector3(-90, 0, 0)
+		trail.position = Vector3(0, -0.05, -0.92)
+		root.add_child(trail)
 
 	_notes[index] = { "root": root, "glow": gm, "rim": rim, "beam": beam,
 		"on_beat": _is_on_beat(obj.time), "col": col }
@@ -1813,8 +1785,8 @@ func _on_note_judged(index: int, result: Dictionary) -> void:
 	var col: int = result.get("column", 0)
 	var hold_end: bool = result.get("hold_end", false)
 	if hold_end and bool(result.get("held", false)):
-		_fire_laser(col, Vector3(RAIL_X[col], ROAD_Y + 0.32, Z_LINE))
 		_pad_flash[col] = 1.0
+		_release_pulse[col] = 1.0
 	if col < _pad_judge_col.size():
 		_pad_judge_col[col] = QUALITY_COLOR[q]
 	# TREFFER AUF DEM BEAT: Treffer im 300-Fenster pulsen das Pad in der
@@ -1826,8 +1798,6 @@ func _on_note_judged(index: int, result: Dictionary) -> void:
 			_pad_groove[col] = 1.0
 			var gcol := _snap_col(index) if SNAP_COLORS_ENABLED else Color(0, 0, 0, 0)
 			_pad_groove_col[col] = gcol if gcol.a > 0.0 else _lane_color(col)
-			if q == ManiaCore.Quality.MAX:
-				_max_ring_t[col] = 1.0
 		elif q == ManiaCore.Quality.MISS:
 			_pad_dark[col] = 1.0
 	# FRUEH/SPAET entscheidet JudgeDisplay (erst ausserhalb des 300-Fensters);
@@ -1845,11 +1815,9 @@ func _on_note_judged(index: int, result: Dictionary) -> void:
 			_hp_bar.flash_hit()
 			_hp_flash_cd = 0.6
 	if not _2d:
-		_sparks.spark(col, q)
+		_sparks.spark(col, q, _fx_level())
 		if _skill_fx != null:
 			_skill_fx.on_judge(col, q)
-		if q != ManiaCore.Quality.MISS:
-			_sparks.lane_shot(col)
 	_ur_tick(result)
 	_acc_trace.append(core.accuracy())
 	_log_judgement(index, q, col, result)
@@ -1865,10 +1833,6 @@ func _on_note_judged(index: int, result: Dictionary) -> void:
 		_notes.erase(index)
 		var node: Node3D = entry.root
 		if q != ManiaCore.Quality.MISS:
-			# Hit-Lighting IMMER exakt am Ring — nicht an der Notenposition
-			# (die haengt beim fruehen Druecken noch weit vor der Linie).
-			_fire_laser(col, Vector3(RAIL_X[col], ROAD_Y + 0.32, Z_LINE),
-					[1.0, 1.0, 0.85, 0.7, 0.55][q])
 			_pad_flash[col] = 1.0
 			node.queue_free()
 		else:
@@ -1888,7 +1852,11 @@ func _on_note_judged(index: int, result: Dictionary) -> void:
 		if hb != null or (_2d and (_beatmap.hit_objects[index] as ManiaNote).is_hold):
 			var hobj := _beatmap.hit_objects[index] as ManiaNote
 			var dropped: bool = result.get("hold_end", false) and not result.get("held", true)
-			if q == ManiaCore.Quality.MISS or dropped:
+			if dropped and not _2d:
+				# Ein unterbrochener Hold wurde schon ab dem Tastendruck grau.
+				# Bei der Endwertung keinen zweiten, rueckwaerts laufenden Rest erzeugen.
+				hb.queue_free()
+			elif q == ManiaCore.Quality.MISS or dropped:
 				# Rest des Holds scrollt entsaettigt weiter (Loslassen sichtbar).
 				if hb != null:
 					hb.set_state(HoldBeam.STATE_RELEASED)
@@ -1951,133 +1919,20 @@ func _on_hold_started(index: int, quality: int) -> void:
 	if _notes.has(index):
 		var obj := _beatmap.hit_objects[index] as ManiaNote
 		_pad_flash[obj.column] = 1.0
-		_fire_laser(obj.column, Vector3(RAIL_X[obj.column], ROAD_Y + 0.32, Z_LINE))
+		if not _2d:
+			_notes[index]["started"] = true
+			_release_pulse[obj.column] = 0.0
+			_sparks.spark(obj.column, quality, _fx_level())
+			if quality <= ManiaCore.Quality.PERFECT:
+				_wings.hit(RAIL_X[obj.column])
 
 
 func _on_lane_pressed(column: int, hit: bool) -> void:
 	_pad_flash[column] = maxf(_pad_flash[column], 0.6 if hit else 0.3)
-
-
-## Hit-Lighting am Ring: Kern-Blitz + flache Shockwave-Welle ueber die Bahn
-## + kurzer Licht-Saeulen-Burst + Funken. power skaliert mit dem Judgement
-## (MAX gross und hell, 50er dezent). Bei Effekte=Aus bleibt nur der cleane
-## Kern-Blitz + eine kleine Welle.
-func _fire_laser(column: int, target: Vector3, power: float = 1.0) -> void:
-	if _2d:
-		return  # 2D: Hit-Licht macht Playfield2D am Receptor.
-	var col := _pad_color(column)
-	var fx := _fx_level()
-
-	# Kern-Blitz (Billboard-Glow direkt am Ring).
-	var flash := MeshInstance3D.new()
-	var q := QuadMesh.new()
-	q.size = Vector2(1.3, 1.3)
-	flash.mesh = q
-	var fm := ShaderMaterial.new()
-	fm.shader = _glow_shader
-	fm.set_shader_parameter("base_color", col.lerp(Color(1, 1, 1), 0.30))
-	# Die Tastenmitte soll auch beim gleichzeitigen MAX-Ring erkennbar bleiben.
-	var peak := (0.40 + 0.10 * fx) * power
-	fm.set_shader_parameter("intensity", peak)
-	flash.material_override = fm
-	flash.position = target
-	flash.rotation_degrees = Vector3(-9, 0, 0)
-	_world.add_child(flash)
-	var tw := create_tween()
-	tw.tween_property(flash, "scale", Vector3.ONE * PAD_MAX_SCALE, 0.15)
-	tw.parallel().tween_method(
-		func(v): fm.set_shader_parameter("intensity", v), peak, 0.0, 0.15)
-	tw.tween_callback(flash.queue_free)
-
-	# Weicher Halo hinter dem Kern: groesser, schwaecher, langsamer — gibt
-	# dem Einschlag Tiefe statt nur eines flachen Blitzes.
-	var halo := MeshInstance3D.new()
-	var hq2 := QuadMesh.new()
-	hq2.size = Vector2(1.6, 1.6)
-	halo.mesh = hq2
-	var hm2 := ShaderMaterial.new()
-	hm2.shader = _glow_shader
-	hm2.set_shader_parameter("base_color", col)
-	hm2.set_shader_parameter("intensity", peak * 0.30)
-	halo.material_override = hm2
-	halo.position = target + Vector3(0, 0, -0.05)
-	halo.rotation_degrees = Vector3(-9, 0, 0)
-	_world.add_child(halo)
-	var htw := create_tween()
-	htw.tween_property(halo, "scale", Vector3.ONE * PAD_MAX_SCALE, 0.24)
-	htw.parallel().tween_method(
-		func(v): hm2.set_shader_parameter("intensity", v), peak * 0.30, 0.0, 0.24)
-	htw.tween_callback(halo.queue_free)
-
-	# Shockwave: flacher Ring rollt vom Einschlag ueber die Bahn nach aussen.
-	var ring := MeshInstance3D.new()
-	var rq := QuadMesh.new()
-	rq.size = Vector2(2.5, 2.5)
-	ring.mesh = rq
-	var rm := ShaderMaterial.new()
-	rm.shader = _ring_shader
-	rm.set_shader_parameter("base_color", col.lerp(Color(1, 1, 1), 0.45))
-	var rpeak := (0.4 if fx <= 0.0 else 0.75) * power
-	rm.set_shader_parameter("intensity", rpeak)
-	rm.set_shader_parameter("radius", 0.06)
-	rm.set_shader_parameter("beat", _beat_env * 0.6)
-	rm.set_shader_parameter("approach", 1.0)
-	ring.material_override = rm
-	ring.position = Vector3(target.x, ROAD_Y + 0.02, target.z)
-	ring.rotation_degrees = Vector3(-90, 0, 0)
-	_world.add_child(ring)
-	var rtw := create_tween().set_parallel(true)
-	rtw.tween_method(func(v): rm.set_shader_parameter("radius", v), 0.06, 0.46, 0.26) \
-			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	rtw.tween_method(func(v): rm.set_shader_parameter("intensity", v), rpeak, 0.0, 0.26)
-	rtw.chain().tween_callback(ring.queue_free)
-
-	if fx <= 0.0:
-		return
-
-	# Licht-Saeule: kurzer vertikaler Burst, der aus dem Einschlag aufsteigt.
-	var beam := MeshInstance3D.new()
-	var bq := QuadMesh.new()
-	bq.size = Vector2(0.62, 2.1)
-	beam.mesh = bq
-	var bm := ShaderMaterial.new()
-	bm.shader = _glow_shader
-	bm.set_shader_parameter("base_color", col)
-	var bpeak := 0.35 * power * fx
-	bm.set_shader_parameter("intensity", bpeak)
-	beam.material_override = bm
-	beam.position = Vector3(target.x, ROAD_Y + 1.0, target.z)
-	_world.add_child(beam)
-	var btw := create_tween().set_parallel(true)
-	btw.tween_property(beam, "position:y", ROAD_Y + 1.7, 0.22) \
-			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	btw.tween_property(beam, "scale:y", PAD_MAX_SCALE, 0.22)
-	btw.tween_method(func(v): bm.set_shader_parameter("intensity", v), bpeak, 0.0, 0.22)
-	btw.chain().tween_callback(beam.queue_free)
-
-	# Funken springen aus dem Einschlag (Anzahl nach Judgement + FX-Level).
-	var n_sparks := 2 + int(3.0 * power * fx)
-	for i in n_sparks:
-		var sp := MeshInstance3D.new()
-		var sq := QuadMesh.new()
-		sq.size = Vector2(0.16, 0.16)
-		sp.mesh = sq
-		var sm := ShaderMaterial.new()
-		sm.shader = _glow_shader
-		sm.set_shader_parameter("base_color", col.lerp(Color(1, 1, 1), 0.6))
-		sm.set_shader_parameter("intensity", 1.4)
-		sp.material_override = sm
-		sp.position = target
-		_world.add_child(sp)
-		var ang := randf() * TAU
-		var dist := 0.45 + randf() * 0.6
-		var dest := target + Vector3(cos(ang) * dist,
-				0.3 + randf() * 0.6, sin(ang) * 0.25)
-		var stw := create_tween().set_parallel(true)
-		stw.tween_property(sp, "position", dest, 0.26) \
-				.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		stw.tween_method(func(v): sm.set_shader_parameter("intensity", v), 1.4, 0.0, 0.26)
-		stw.chain().tween_callback(sp.queue_free)
+	if not _2d and not hit and core.lane_busy(column) and core.active_hold(column) < 0:
+		# Im Koerper losgelassen. Die Wertung kommt erst zum Ende.
+		_release_pulse[column] = -1.0
+		_pad_flash[column] = 0.0
 
 
 func _ur_tick(result: Dictionary) -> void:
@@ -2330,20 +2185,25 @@ func _process(delta: float) -> void:
 		_show_tut_step(_tut_steps[_tut_idx])
 		return
 
+	# Einmal pro Bild vor den Noten abtasten, damit Slider und Welt exakt
+	# dieselbe Phase nutzen. Die Wertung behaelt ihre eigene Songzeit.
+	var vt: float = SyncClock.visual_time_ms() if _use_audio else t + SyncClock.visual_offset_ms()
+	_clock.update(vt, delta)
+	_vt = vt
+	_beat_env = maxf(_clock.beat_env, _beat_env - delta * 2.6)
+	_hold_progress.fill(-1.0)
 	for index in _notes:
 		var obj := _beatmap.hit_objects[index] as ManiaNote
 		var entry: Dictionary = _notes[index]
 		var root: Node3D = entry.root
-		var head_t := obj.time
-		if core.active_hold(obj.column) == index:
-			head_t = maxf(obj.time, t)
+		var holding: bool = core.active_hold(obj.column) == index
+		var broken := not _2d and not holding and bool(entry.get("started", false))
+		var head_t := maxf(obj.time, t) if holding or broken else obj.time
 		root.position = Vector3(RAIL_X[obj.column], ROAD_Y + 0.32, _note_z(head_t, t))
 		# SV-Reverse: Noten hinter dem Horizont (kurz nach oben gelaufen) aus.
-		var in_view := root.position.z >= Z_FAR - 0.5
+		var in_view := root.position.z >= Z_FAR - 0.5 and not broken
 		if root.visible != in_view:
 			root.visible = in_view
-			if entry.get("beam") != null:
-				(entry.beam as Node3D).visible = in_view
 		if _2d:
 			# 2D: nur Position + Hold-Zustand, keine 3D-Shader-Updates.
 			if obj.is_hold and core.active_hold(obj.column) == index:
@@ -2367,14 +2227,25 @@ func _process(delta: float) -> void:
 				NOTE_GLOW * (1.4 if lock else 1.0) * (0.5 if _fx_level() <= 0.0 else 1.0))
 		var beam: HoldBeam = entry.beam
 		if beam != null:
-			beam.set_span(root.position.z, _note_z(obj.end_time(), t),
+			# Nach dem Ende muss der Strahl auch im spaeten Wertungsfenster
+			# verschwinden. Vor dem Ende bleiben SV-Umkehrungen erhalten.
+			beam.visible = (in_view or broken) and t < obj.end_time()
+			var tail_z := _note_z(obj.end_time(), t)
+			var head_z := root.position.z
+			if broken:
+				# Vom Pad absetzen. Ein erneuter Druck verbindet die beiden wieder.
+				head_z = move_toward(head_z, tail_z, 0.84 * _note_k)
+				beam.visible = beam.visible and absf(tail_z - head_z) > 0.05
+				beam.set_state(HoldBeam.STATE_RELEASED)
+			beam.set_span(head_z, tail_z,
 					RAIL_X[obj.column], ROAD_Y + 0.28)
-			beam.set_beat(_beat_env)
+			beam.set_beat(_beat_env, _clock.beat_phase, _fx_level())
 			# Halten: Strahl wird heiss, das Pad leuchtet dauerhaft mit.
-			if core.active_hold(obj.column) == index:
-				if not bool(entry.get("held", false)):
-					entry["held"] = true
-					beam.set_state(HoldBeam.STATE_HELD)
+			if holding:
+				beam.set_state(HoldBeam.STATE_HELD)
+				nmat.set_shader_parameter(&"latched", true)
+				_release_pulse[obj.column] = 0.0
+				_hold_progress[obj.column] = clampf((t - obj.time) / maxf(obj.end_time() - obj.time, 1.0), 0.0, 1.0)
 				var held_t: float = clampf((t - obj.time) / 600.0, 0.0, 1.0)
 				_pad_flash[obj.column] = maxf(_pad_flash[obj.column], 0.5 + held_t * 0.3)
 	for ri in range(_released_beams.size() - 1, -1, -1):
@@ -2398,44 +2269,26 @@ func _process(delta: float) -> void:
 		if c < _pad_groove.size():
 			_pad_groove[c] = maxf(_pad_groove[c] - delta / 0.18, 0.0)
 			_pad_dark[c] = maxf(_pad_dark[c] - delta / 0.25, 0.0)
-			_max_ring_t[c] = maxf(_max_ring_t[c] - delta / 0.20, 0.0)
-			var mr_on := _max_ring_t[c] > 0.0 and _fx_level() > 0.0
-			_max_rings[c].visible = mr_on
-			if mr_on:
-				var rr := 1.0 - _max_ring_t[c]
-				# Ease-out: schnell auf, weich aus; max 1.22 (bleibt am Pad).
-				_max_rings[c].scale = Vector3.ONE * (1.0 + 0.22 * (1.0 - (1.0 - rr) * (1.0 - rr)))
-				_max_ring_mats[c].set_shader_parameter("rim_color", _pad_groove_col[c] * 1.3)
-				_max_ring_mats[c].set_shader_parameter("master_alpha",
-						_max_ring_t[c] * 0.85 * _fx_level())
-		# Gedrueckte Spur leuchtet dezent auf (schnell rein, weich raus) —
-		# in den Einstellungen abschaltbar.
-		if c < _lane_glow_mats.size():
-			var lm: StandardMaterial3D = _lane_glow_mats[c]
-			var target := 0.16 if _lane_held[c] and Settings.lane_glow else 0.0
-			lm.albedo_color.a = move_toward(lm.albedo_color.a, target,
-				delta * (1.4 if _lane_held[c] else 0.5))
+		if _lane_light != null:
+			if _lane_held[c] and Settings.lane_glow:
+				_lane_light.press(c)
+			else:
+				_lane_light.release(c)
 
 	# Globaler Effekt-Faktor (Einstellungen: Aus/Dezent/Voll).
 	var fx := _fx_level()
 
-	# Laser abklingen.
 	# OVERDRIVE abklingen lassen.
 	_overdrive = maxf(_overdrive - delta, 0.0)
-	# Takt exakt aus BeatClock: Angriff liegt auf dem Schlag, Release bleibt
-	# weich (~380 ms — atmet, statt zu blitzen).
-	# Nur visuelle Pulse: Bild-Latenz-Zeit statt Judgement-Zeit.
-	var vt: float = SyncClock.visual_time_ms() if _use_audio else t + SyncClock.visual_offset_ms()
-	_clock.update(vt, delta)
-	_vt = vt
 	_hp_flash_cd = maxf(_hp_flash_cd - delta, 0.0)
 	if _judge_disp != null:
 		_judge_disp.beat(_clock.beat_env)
-	_beat_env = maxf(_clock.beat_env, _beat_env - delta * 2.6)
 	if _2d:
 		# 2D: versteckte 3D-Welt nicht simulieren (FX, Himmel, Kapitel, Funken).
 		_process_tail(t, delta)
 		return
+	_lane_light.set_beat(_clock.beat_env * fx)
+	_lane_light.update(delta)
 	_sparks.update(delta)
 	_update_skill_fx(delta, fx)
 
@@ -2611,6 +2464,12 @@ func _process(delta: float) -> void:
 		# Zu hohe Werte werden nach der sRGB-Umrechnung weiss und blenden.
 		var rim_power := minf(idle + pf * PAD_PRESS + pg * 0.25, 1.25)
 		_pad_mats[i].set_shader_parameter("rim_color", pcol * rim_power * dark)
+		var shell := _socket_mats[i]
+		shell.set_shader_parameter(&"tint", pcol * dark)
+		shell.set_shader_parameter(&"press", pf)
+		shell.set_shader_parameter(&"progress", _hold_progress[i])
+		shell.set_shader_parameter(&"release", _release_pulse[i] * fx)
+		_release_pulse[i] = move_toward(_release_pulse[i], 0.0, delta / 0.22)
 	for em2 in _edge_mats:
 		var edge_col := Color(0.45, 0.47, 0.53) if fx <= 0.0 \
 				else _theme_col
@@ -3644,10 +3503,10 @@ func _build_hud() -> void:
 	_err_bar.setup({"max": core.w_max, "w300": core.w300, "w200": core.w200,
 		"w100": core.w100, "w50": core.w50}, 300.0)
 
-	# Judge (MAX/300/…, FRUEH/SPAET) + Kombo knapp ueber der Abfanglinie.
+	# 3D: kompakte Zeile unter den Pads. 2D: Ausrichtung am Skin.
 	_judge_disp = JudgeDisplay.new()
 	_hud.add_child(_judge_disp)
-	_judge_disp.setup(_theme_col)
+	_judge_disp.setup(_theme_col, not _2d)
 	_judge_disp.window_300_ms = core.w300
 
 	# Intro/Breaks: Ring, Countdown, 3-2-1 auf dem Beat, Skip-Hinweis.
@@ -3725,8 +3584,7 @@ func _place_hud_to_line() -> void:
 			_hp_bar.offset_top = -30.0 if a > 0.0 else 6.0
 			_hp_bar.offset_bottom = -6.0 if a > 0.0 else 30.0
 		return
-	_err_bar.position = Vector2((vs.x - _err_bar.size.x) * 0.5,
-		minf(line_y + 34.0, vs.y - _err_bar.size.y - 8.0))
+	_err_bar.position = Vector2((vs.x - _err_bar.size.x) * 0.5, vs.y - _err_bar.size.y)
 
 
 ## Intro (lange Vorlaeufe) und Pausen ohne Noten fuer das BreakOverlay.
@@ -4037,6 +3895,7 @@ func tempo_restart_run(new_core: ManiaCore, first_idx: int) -> void:
 		if rb.get("beam") != null and is_instance_valid(rb.beam):
 			(rb.beam as Node).queue_free()
 	_released_beams.clear()
+	_release_pulse.fill(0.0)
 	_missed_2d.clear()
 	_recorded.clear()
 	_judge_log.clear()

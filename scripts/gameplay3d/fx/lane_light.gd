@@ -14,7 +14,8 @@ var _held: Array[bool] = []
 var _level: Array[float] = []
 
 
-func setup(rail_x: Array[float], z_line: float, z_far: float, road_y: float, colors: Array[Color]) -> void:
+func setup(rail_x: Array[float], z_line: float, z_far: float, road_y: float,
+		colors: Array[Color], note_scale: float = 1.0) -> void:
 	for c in get_children():
 		c.queue_free()
 	_mats.clear()
@@ -25,10 +26,12 @@ func setup(rail_x: Array[float], z_line: float, z_far: float, road_y: float, col
 	for i in rail_x.size():
 		var mi := MeshInstance3D.new()
 		var q := QuadMesh.new()
-		q.size = Vector2(LANE_W, len)
+		q.size = Vector2(LANE_W * note_scale, len)
 		mi.mesh = q
 		var m := ShaderMaterial.new()
 		m.shader = sh
+		m.render_priority = -3
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		m.set_shader_parameter("lane_color", colors[i] if i < colors.size() else Color.WHITE)
 		m.set_shader_parameter("intensity", 0.0)
 		mi.material_override = m
