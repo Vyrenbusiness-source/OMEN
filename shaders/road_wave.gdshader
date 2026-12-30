@@ -10,6 +10,8 @@ uniform float lane_count = 4.0;
 uniform float lane_width = 0.20238;
 uniform float rail_x = 0.42857;
 uniform float line_y = 1.0;
+uniform float flight = 0.0;
+uniform vec2 row_uv = vec2(10.21, 1.04);
 uniform vec3 base_color: source_color = vec3(0.15, 0.75, 1.0);
 uniform float bar_phase = 0.0;
 uniform float energy = 1.0;
@@ -69,12 +71,17 @@ void fragment() {
 	color += tint * band(y, 0.994, 0.043) * (0.014 + 0.015 * downbeat);
 
 	// Beidseitige Lichtsegmente und eine feine aeussere Einfassung.
-	float cell = (1.0 - y) * 17.0;
+	// Gleiches Koordinatensystem wie die Streben ausserhalb der Fahrbahn.
+	float row = (1.0 - y) * row_uv.x + row_uv.y + flight;
+	float cell = row * 2.0;
 	float d = abs(fract(cell + 0.5 + rail * 6.0) - 0.5);
-	float segment = stripe(d, 0.315, py * 17.0 + px * 6.0);
+	float segment = stripe(d, 0.315, py * row_uv.x * 2.0 + px * 6.0);
 	float lamps = stripe(abs(rail - 0.025), 0.007, px) * segment;
 	float trim = stripe(abs(rail - 0.043), 0.0013, px);
 	color += light * (lamps * (0.20 + 0.68 * wave + 0.55 * beat_flash) + trim * 0.16) * near_fade;
+	// Wandernde Lichtspiegelung der Streben, nur an den Schultern sichtbar.
+	float glint = band(fract(row + 0.5 + rail * 1.32), 0.5, 0.22);
+	color += light * spill * glint * (0.15 + 0.44 * beat_flash) * wave_amount * near_fade;
 	// Kurze Lichtmarken zwischen den Pads, keine durchgehende Querlinie.
 	float mark = stripe(seam, 0.0024, px) * inner * stripe(abs(y - 0.992), 0.004, py);
 	color += light * mark * (0.42 + 0.24 * beat_flash * wave_amount);

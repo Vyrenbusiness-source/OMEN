@@ -100,6 +100,8 @@ var _ship: Node3D
 var _ship_glow_mat: ShaderMaterial
 var _horizon_mat: ShaderMaterial
 var _road_mat: ShaderMaterial
+const SpectrumWings := preload("res://scripts/gameplay3d/fx/spectrum_wings.gd")
+var _wings: SpectrumWings
 
 # Beat-exakte FX: BeatClock liefert Phase/Kanten aus den Timing-Points.
 var _clock := BeatClock.new()
@@ -1187,6 +1189,11 @@ func _build_horizon() -> void:
 	_road_mat.set_shader_parameter("base_color", _theme_col)
 	road.material_override = _road_mat
 	_world.add_child(road)
+	if not _2d:
+		_wings = SpectrumWings.new()
+		_wings.setup(EDGE_X_BASE * _lane_k, ROAD_Y, Z_LINE, Z_FAR, _road_mat,
+				_theme_col, _theme_kiai, _comfort, _world_theme)
+		_world.add_child(_wings)
 
 
 func _build_starfield() -> void:
@@ -1814,6 +1821,8 @@ func _on_note_judged(index: int, result: Dictionary) -> void:
 	# Snap-/Spurfarbe, MAX weitet zusaetzlich kurz einen Ring; Miss dunkelt ab.
 	if col < _pad_groove.size():
 		if q <= ManiaCore.Quality.PERFECT:
+			if _wings != null:
+				_wings.hit(RAIL_X[col])
 			_pad_groove[col] = 1.0
 			var gcol := _snap_col(index) if SNAP_COLORS_ENABLED else Color(0, 0, 0, 0)
 			_pad_groove_col[col] = gcol if gcol.a > 0.0 else _lane_color(col)
@@ -2630,6 +2639,8 @@ func _process(delta: float) -> void:
 	# HYPERSPACE: Der Drop reisst die Sterne ~1.5s zu Lichtfaeden.
 	_warp_level = move_toward(_warp_level, 0.0, delta * 0.7)
 	_update_world_beat(fx)
+	_wings.advance(delta, _clock, bass_raw, treble_raw, _music_energy,
+			_world_pulse, clampf(_groove_down, 0.0, 1.0), fx)
 
 	# REISE IM TAKT: Grundtempo folgt BPM (live aus BeatClock) und
 	# Musikenergie; jeder Schlag stoesst nach vorn (_surge), das
