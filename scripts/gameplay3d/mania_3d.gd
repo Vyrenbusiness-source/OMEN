@@ -15,7 +15,7 @@ const RAIL_X_BASE: Array[float] = [-2.55, -0.85, 0.85, 2.55]
 ## Strecken-Rand (Kanten/Waende) und Strassenbreite bei 100 % Spurbreite.
 const EDGE_X_BASE := 3.6
 const ROAD_W_BASE := 8.4
-# Receptor und Notenkopf haben denselben Durchmesser.
+# Receptor: gleiche Quad-Groesse wie die Note (dq.size), knapp unter ihr.
 const NOTE_SIZE := 1.12
 const PAD_SIZE := NOTE_SIZE
 const PAD_Y := 0.30
@@ -73,7 +73,6 @@ var _flow := 1.0
 var _glow_shader: Shader
 var _ring_shader: Shader
 var _note_shader: Shader
-var _note_mesh: CylinderMesh
 var _sparks: HitSparks
 # Skill-Belohnung (Lichtstroeme/Plasma/Aura ab Combo 50 bei >= 95 % Acc).
 var _skill_fx: SkillFx
@@ -977,16 +976,7 @@ func _build_world() -> void:
 		_fire_mats.append(fmat)
 		_world.add_child(fmesh)
 
-	# Ein gemeinsamer, flacher Glaskoerper. Die Oberseite bleibt genau auf
-	# der bisherigen Notenebene, die Fase liegt ausschliesslich darunter.
-	if not _2d:
-		_note_mesh = CylinderMesh.new()
-		_note_mesh.radial_segments = 48
-		_note_mesh.rings = 0
-		_note_mesh.top_radius = NOTE_SIZE * 0.5
-		_note_mesh.bottom_radius = NOTE_SIZE * 0.46
-		_note_mesh.height = 0.105
-		_note_mesh.cap_bottom = false
+	# Der Sockel endet unter dem flachen Ring. Noten und Trefferebene bleiben gleich.
 	var socket := CylinderMesh.new()
 	socket.radial_segments = 64
 	socket.top_radius = 0.615 * _note_k
@@ -996,7 +986,7 @@ func _build_world() -> void:
 	_release_pulse.resize(RAIL_X.size())
 	var lane_colors: Array[Color] = []
 	for i in RAIL_X.size():
-		# Receptor = exakt die Notenform: gleicher Durchmesser (PAD_SIZE), gleicher
+		# Receptor = exakt die Notenform: gleiches Quad (PAD_SIZE), gleicher
 		# Shader (note_disc, mit dunkler Tastenmitte), knapp unter der
 		# Notenhoehe -> gleicher Durchmesser und gleiche Strichstaerke wie
 		# eine ankommende Note an der Linie.
@@ -1678,17 +1668,18 @@ func _on_note_spawned(index: int) -> void:
 		_notes[index] = { "root": root, "glow": dummy, "rim": dummy, "beam": null,
 			"on_beat": false, "col": col }
 		return
+	# 2D-KONSISTENZ: Die Note ist ein FLACHER Kreis wie das Pad — sie gleitet
+	# als Hit-Circle heran und landet exakt AUF dem Pad-Ring (kein 3D-Ball).
+	# Kern + Rim in EINEM Quad (note_disc.gdshader): beat/approach pro Frame.
 	var disc := MeshInstance3D.new()
-	disc.mesh = _note_mesh
-	disc.position.y = -0.5 * _note_mesh.height
-	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var dq := QuadMesh.new()
+	dq.size = Vector2(NOTE_SIZE, NOTE_SIZE)
+	disc.mesh = dq
 	var rim := ShaderMaterial.new()
 	rim.shader = _note_shader
 	rim.set_shader_parameter("beveled", true)
-	rim.set_shader_parameter("disc_size", Vector2(NOTE_SIZE, _note_mesh.height))
-	rim.set_shader_parameter("min_facing", 0.26)
 	rim.set_shader_parameter("base_color", col)
-	# Gleicher Ring wie das Receptor-Pad (Shader, Kontur), nur in
+	# Gleicher Ring wie das Receptor-Pad (Quad, Shader, Kontur), nur in
 	# Notenfarbe und mit zart getoentem Kern -> landet deckungsgleich aufs Pad.
 	# Gilt auch fuer Hold-Koepfe (in Hold-Farbe).
 	rim.set_shader_parameter("rim_color", col * 1.15)
@@ -1696,6 +1687,7 @@ func _on_note_spawned(index: int) -> void:
 	rim.set_shader_parameter("halo_strength", 0.7)
 	rim.set_shader_parameter("rim_boost", 0.3)
 	disc.material_override = rim
+	disc.rotation_degrees = Vector3(-90, 0, 0)
 	root.add_child(disc)
 	if has_snap and obj.is_hold:
 		var inner := MeshInstance3D.new()
@@ -1740,21 +1732,37 @@ func _on_note_spawned(index: int) -> void:
 		beam.set_span(root.position.z, _note_z(obj.end_time(), _time_ms()),
 				RAIL_X[obj.column], ROAD_Y + 0.28)
 
-	# Eine Spiegelung auf der Fahrbahn ersetzt Leuchtfleck und Schweif.
-	if not clean:
-		var spot := MeshInstance3D.new()
-		var sq := QuadMesh.new()
-		sq.size = Vector2(1.46, 2.4)
-		spot.mesh = sq
-		var reflection := ShaderMaterial.new()
-		reflection.shader = preload("res://shaders/note_reflection.gdshader")
-		reflection.render_priority = -3
-		reflection.set_shader_parameter(&"tint", col)
-		reflection.set_shader_parameter(&"amount", _fx_level())
-		spot.material_override = reflection
-		spot.rotation_degrees = Vector3(-90, 0, 0)
-		spot.position.y = -0.31 / _note_k
-		root.add_child(spot)
+	# Landelicht: weicher Reflexions-Spot unter der Drohne auf der Road —
+	# verbindet Note und Spur optisch (Tiefenanker).
+	var spot := MeshInstance3D.new()
+	var sq2 := QuadMesh.new()
+	sq2.size = Vector2(1.1, 0.8)
+	spot.mesh = sq2
+	var sm2 := ShaderMaterial.new()
+	sm2.shader = _glow_shader
+	sm2.render_priority = -2
+	sm2.set_shader_parameter("base_color", col)
+	sm2.set_shader_parameter("intensity", 0.06 if clean else 0.10)
+	spot.material_override = sm2
+	spot.rotation_degrees = Vector3(-90, 0, 0)
+	spot.position = Vector3(0, -0.30, 0)
+	root.add_child(spot)
+
+	# Nur kurze Noten brauchen eine Spur. Beim Hold bildet der Strahl selbst den Schweif.
+	if not obj.is_hold and not clean:
+		var trail := MeshInstance3D.new()
+		var trail_q := QuadMesh.new()
+		trail_q.size = Vector2(0.44, 1.5)
+		trail.mesh = trail_q
+		var trail_m := ShaderMaterial.new()
+		trail_m.shader = _glow_shader
+		trail_m.render_priority = -2
+		trail_m.set_shader_parameter("base_color", col)
+		trail_m.set_shader_parameter("intensity", 0.19 * _fx_level())
+		trail.material_override = trail_m
+		trail.rotation_degrees = Vector3(-90, 0, 0)
+		trail.position = Vector3(0, -0.05, -0.92)
+		root.add_child(trail)
 
 	_notes[index] = { "root": root, "glow": gm, "rim": rim, "beam": beam,
 		"on_beat": _is_on_beat(obj.time), "col": col }
