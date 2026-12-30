@@ -4846,7 +4846,8 @@ func _on_play_pressed() -> void:
 		_selected_set.version_name_at(_selected_diff),
 		_selected_set.osu_filename_at(_selected_diff),
 		_selected_set.stars_at(_selected_diff))
-	if not GameSession.perf_enabled:   # Messlauf veraendert den Startzustand nicht
+	# Die Musik im Hauptmenue folgt nur echten Spielen, auch nach einem Vorschau-Lauf.
+	if not GameSession.perf_enabled and not Settings.is_test_run():
 		GameSession.save_last_played(_selected_set.osz_path, _selected_diff, _selected_set.background_file)
 	_preview.stop()
 	# Auto-Erkennung: Mania-Diffs (Mode 3) starten die 4K-Szene.
