@@ -58,7 +58,9 @@ void fragment() {
 	float joint = stripe(seam, 0.00115, px) * inner;
 	vec3 color = vec3(0.003, 0.004, 0.011) + tint * 0.009;
 	color += light * (0.010 * smoothstep(0.05, 0.46, seam / lane_width));
-	color += light * joint * 0.065;
+	// Hinter den Pads endet die Fuge vor der Timing-Leiste.
+	float lane_end = 1.0 - smoothstep(0.998, 1.012, y);
+	color += light * joint * lane_end * 0.065;
 	color += sky_color * (0.18 * refl_amount * pow(max(1.0 - y, 0.0), 2.2));
 
 	// Licht laeuft im Takt vor allem an den Raendern entlang. Die Mitte
@@ -85,6 +87,6 @@ void fragment() {
 	// Kurze Lichtmarken zwischen den Pads, keine durchgehende Querlinie.
 	float mark = stripe(seam, 0.0024, px) * inner * stripe(abs(y - 0.992), 0.004, py);
 	color += light * mark * (0.42 + 0.24 * beat_flash * wave_amount);
-	ALBEDO = color;
+	ALBEDO = color * mix(0.55 + 0.45 * lane_end, 1.0, smoothstep(0.31, 0.43, x));
 	ALPHA = deck * (0.82 + 0.12 * near_fade);
 }

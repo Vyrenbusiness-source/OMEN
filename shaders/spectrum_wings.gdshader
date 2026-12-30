@@ -155,5 +155,8 @@ void fragment() {
 	// Treffern und Downbeats bleibt die Farbe der Welt im Leuchtstreifen.
 	float peak = max(emission.r, max(emission.g, emission.b));
 	float shoulder = 1.0 + 0.56 * max(peak - 0.55, 0.0);
-	ALBEDO = base + emission * (mist / shoulder);
+	// Zum Bildrand weich zuruecknehmen, wo die Zaehler stehen.
+	float edge_x = smoothstep(0.35, 0.47, abs(SCREEN_UV.x - 0.5));
+	float hud = edge_x * (1.0 - smoothstep(0.12, 0.27, abs(SCREEN_UV.y - 0.42)));
+	ALBEDO = (base + emission * (mist / shoulder)) * (1.0 - hud * 0.76);
 }
