@@ -12,6 +12,13 @@ var _mat := ShaderMaterial.new()
 var _road: ShaderMaterial
 var _mean := Vector4.ZERO
 var _levels := Vector4.ZERO
+var _low_floor := 0.0
+var _low_peak := 0.0
+var _armed := true
+var _age := 1.0
+var _impact := 0.0
+var _duration := 0.24
+var _push := 0.0
 var _hits := Vector2.ZERO
 var _travel := 0.0
 var _speed := 0.0
@@ -71,7 +78,34 @@ func hit(lane_x: float) -> void:
 		_hits.y = 1.0
 
 
-func advance(delta: float, clock: BeatClock, bass: float, treble: float, energy: float,
+## Ein Impuls pro Kick. Die Beatkante traegt durch dichten, gleichmaessigen
+## Bass. Ein echter Anstieg dazwischen darf auch synkopiert ausloesen.
+func _update_bass(dt: float, clock: BeatClock, low: float) -> void:
+	_age += dt
+	var beat_s := 60.0 / maxf(clock.bpm, 1.0)
+	var rise := low - _low_floor
+	_low_floor = lerpf(_low_floor, low, 1.0 - exp(-dt * 8.0))
+	_low_peak = maxf(low, _low_peak - dt * 2.4)
+	if rise < 0.025:
+		_armed = true
+	var onset := _armed and rise > 0.095
+	if onset:
+		_armed = false
+	# Schlaege aus dem Analyzer und der BeatClock nicht doppelt spielen.
+	var guard := clampf(beat_s * 0.40, 0.135, 0.19)
+	var strength := smoothstep(0.27, 0.78, _low_peak)
+	if (onset or clock.is_beat_edge) and _age >= guard and strength > 0.04:
+		_impact = strength * (1.0 if onset or clock.is_downbeat_edge else 0.80)
+		_duration = clampf(beat_s * 0.61, 0.16, 0.31)
+		_age = 0.0
+	# Licht sofort, Mechanik mit kurzer Anstiegszeit und ohne Nachschwingen.
+	var envelope := _impact * (1.0 - smoothstep(0.018, _duration, _age))
+	_push = lerpf(_push, envelope, 1.0 - exp(-dt * 68.0))
+	_mat.set_shader_parameter(&"bass_push", _push)
+	_mat.set_shader_parameter(&"bass_attack", _impact * exp(-_age * 15.0))
+
+
+func advance(delta: float, clock: BeatClock, sub: float, bass: float, treble: float, energy: float,
 		pulse: float, downbeat: float, fx: float) -> void:
 	var dt := minf(delta, 0.05)
 	_hits.x = maxf(0.0, _hits.x - dt * 3.2)
@@ -80,6 +114,7 @@ func advance(delta: float, clock: BeatClock, bass: float, treble: float, energy:
 	if not visible:
 		_road.set_shader_parameter(&"flight", 0.0)
 		return
+	_update_bass(dt, clock, sub * 0.8 + bass * 0.2)
 	# Leise und laute Mixe: das Signal relativ zum lokalen Mittel auswerten.
 	# Schneller Angriff, weicher Ausklang, bei Stille keine Bewegung im Pegel.
 	var raw := Vector4(bass, SyncClock.band_energy(250.0, 800.0),
@@ -87,11 +122,11 @@ func advance(delta: float, clock: BeatClock, bass: float, treble: float, energy:
 	_mean = _mean.lerp(raw, 1.0 - exp(-dt * 2.2))
 	for i in 4:
 		var target := clampf((raw[i] - 0.20) * 0.75 + (raw[i] - _mean[i]) * 3.2, 0.0, 1.0)
-		var rate := 26.0 if target > _levels[i] else 7.0
+		var rate := 13.0 if target > _levels[i] else 5.5
 		_levels[i] = lerpf(_levels[i], target, 1.0 - exp(-dt * rate))
 	# Vorwaertsfluss auch zwischen Schlaegen. Kein Zucken bei Seek oder BPM-Wechsel.
 	var tempo := clampf(clock.bpm / 60.0, 1.25, 3.6)
-	var drive := (0.72 + 0.4 * energy + 0.28 * clock.kiai_mix) * (1.0 + 0.24 * pulse)
+	var drive := 0.72 + 0.4 * energy + 0.28 * clock.kiai_mix
 	var target_speed := tempo * drive * (0.52 if _comfort else 1.0) * lerpf(0.5, 1.0, fx)
 	_speed = lerpf(_speed, target_speed, 1.0 - exp(-8.0 * dt))
 	_travel = fposmod(_travel + dt * _speed, float(ROWS))

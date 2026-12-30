@@ -13,6 +13,8 @@ uniform float travel;
 uniform float motion;
 uniform float beat;
 uniform float downbeat;
+uniform float bass_push;
+uniform float bass_attack;
 uniform float bar_phase;
 uniform float beat_phase;
 uniform float drop;
@@ -42,7 +44,7 @@ void vertex() {
 	float k = mod(index, 4.0);
 	float major = 1.0 - step(0.5, k);
 	pitch = bands[int(k)];
-	float pulse = beat * 0.48 + downbeat * 0.45;
+	float pulse = beat * 0.22 + downbeat * 0.18 + bass_attack * 0.92;
 	float contact = side < 0.0 ? hits.x : hits.y;
 	hit = contact * (1.0 - smoothstep(0.0, 5.2, abs(depth - (1.0 - contact) * 24.0)));
 	float wave = 1.0 - smoothstep(0.0, 0.19, abs(depth / 49.0 - (1.0 - bar_phase)));
@@ -54,7 +56,10 @@ void vertex() {
 	vec3 p = VERTEX + 0.5;
 	surface = p;
 	face = NORMAL;
-	float lift = (1.55 * pitch + 0.75 * bands.x + drop * 1.65) * strength * motion;
+	// Nur ein gemeinsamer Basshub bewegt die Geometrie. Die vier
+	// Frequenzbaender steuern das Licht, ohne die Kontur zu verziehen.
+	float push = bass_push * strength * motion;
+	float lift = (0.78 + drop * 1.55) * strength * motion + 1.20 * push;
 	float h = (1.28 + major * 2.86 + 0.40 * k + lift) * appear;
 	float start = edge + 0.36;
 	float foot = start + 1.75;
@@ -84,7 +89,8 @@ void vertex() {
 			sweep = h * (0.25 * u + 0.16 * sin(5.2 * u + 0.09 * depth) * u);
 			taper = 0.85 - u * 0.60;
 		}
-		x = foot + sweep + p.x * width * taper;
+		// Feste Gelenke, die Spitzen oeffnen sich gleichzeitig nach aussen.
+		x = foot + sweep + p.x * width * taper + u * u * push * 0.78 * appear;
 		y = -0.65 + h * u + width * (p.x - 0.5) * u * 0.92;
 		z += (p.z - 0.5) * (1.12 - 0.72 * u) - 0.4 - u * h * 0.32;
 	} else if (part < 2.5) {
@@ -137,7 +143,7 @@ void fragment() {
 	float meter = 1.0 - smoothstep(0.0, 0.16, u - (0.2 + 0.76 * pitch));
 	// Ein Lichtkamm steigt pro Schlag aus dem Fuss auf, die Pegel folgen der Musik.
 	float climb = 1.0 - smoothstep(0.0, 0.18, abs(u - (1.36 * crest - 0.18)));
-	float flare = part == 1.0 ? climb * (0.35 + bands.w) : 0.0;
+	float flare = part == 1.0 ? climb * (0.18 + bands.w * 0.65) : 0.0;
 	float core = light * (0.46 + meter * 1.40 + flare * 3.0);
 	vec3 emission = lamp * core * light_level;
 	emission += tint * (0.06 * tip + 0.018 * meter + 0.18 * flare) * light_level;
@@ -150,6 +156,7 @@ void fragment() {
 	}
 	if (part < 2.5) {
 		emission += lamp * hit * strength * (0.12 + light * 2.2);
+		emission += tint * bass_attack * strength * (0.10 + light * 0.5) * (1.0 - u);
 	}
 	// Gemeinsame Schulter fuer alle RGB-Kanaele. Selbst bei ueberlagerten
 	// Treffern und Downbeats bleibt die Farbe der Welt im Leuchtstreifen.

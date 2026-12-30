@@ -132,7 +132,6 @@ var _groove_is_down := false
 var _groove_vt := 0.0
 # Bild-Zeit dieses Frames (SyncClock.visual_time_ms) — Takt der Strecke.
 var _vt := 0.0
-var _comeback_pending := false
 var _music_energy := 0.0
 var _density2 := 0.0
 var _groove_kiai_seen := false
@@ -168,7 +167,6 @@ var _replay_idx := 0
 
 # Kreative Song-Events: Drop-Warp, Notendichte-Surge, Phrasen-Sweep, Break.
 var _density := 0.0
-var _in_break := false
 var _scan_from := 0
 
 ## index -> {root, glow_mat, rim, beam}
@@ -190,7 +188,7 @@ var _fire_heat := 0.0
 # HYPERSPACE-Drop: 1.0 beim Kiai-Start, zieht die Sterne zu Lichtfaeden.
 var _warp_level := 0.0
 # Alle Welten folgen demselben Akzent wie die Fahrbahn.
-const STAR_COUNT := 260
+const STAR_COUNT := 112
 var _surge := 0.0
 var _world_pulse := 0.0
 var _star_rot: Array[Basis] = []
@@ -298,12 +296,10 @@ var _aurora_mat: ShaderMaterial
 
 var _kiai_mix := 0.0
 var _bass := 0.0
-var _treble := 0.0
 var _sub := 0.0
 var _sub_avg := 0.0
 var _kick := 0.0
 var _kick_cooldown := 0.0
-var _star_burst := 0.0
 # Planeten-Referenzen fuer den Bass-Puls.
 var _planet_nodes: Array = []
 var _last_milestone := 0
@@ -1878,7 +1874,8 @@ func _on_note_judged(index: int, result: Dictionary) -> void:
 				Sfx.milestone(c)
 			# Milestone-Belohnung: Sternschnuppe zieht ueber den Himmel.
 			if c >= 50 and _fx_level() > 0.0 and not _2d:
-				_spawn_shooting_star(c)
+				if c % 300 == 0 and _density2 < 0.60:
+					_spawn_shooting_star(c)
 				if _skill_fx != null:
 					_skill_fx.on_milestone(c)
 			# OVERDRIVE: ab Combo 100 schlaegt alle 100 der Blitz ein.
@@ -2295,18 +2292,15 @@ func _process(delta: float) -> void:
 	_sparks.update(delta)
 	_update_skill_fx(delta, fx)
 
-	# NOTENDICHTE (naechste Sekunde) -> Intensitaets-Surge bei Bursts;
-	# keine Note in 2.5s -> Break/Cruise, Rueckkehr mit Flash.
+	# Notendichte fuer Streckentempo und einen ruhigeren Himmel bei Bursts.
 	var upcoming := 0
 	var upcoming2 := 0
-	var next_gap := 999999.0
 	while _scan_from < _beatmap.hit_objects.size() 			and (_beatmap.hit_objects[_scan_from].time < t - 300.0 or core.is_judged(_scan_from)):
 		_scan_from += 1
 	for oi in range(_scan_from, _beatmap.hit_objects.size()):
 		var obj2 := _beatmap.hit_objects[oi]
 		if obj2.time < t or core.is_judged(oi):
 			continue
-		next_gap = minf(next_gap, obj2.time - t)
 		if obj2.time <= t + 1000.0:
 			upcoming += 1
 		if obj2.time <= t + 2000.0:
@@ -2316,12 +2310,6 @@ func _process(delta: float) -> void:
 	_density = lerpf(_density, clampf(float(upcoming) / 8.0, 0.0, 1.0), minf(delta * 4.0, 1.0))
 	# Groove-Dichte: Noten pro Sekunde der naechsten 2 s (10 NPS = voll).
 	_density2 = lerpf(_density2, clampf(float(upcoming2) / 20.0, 0.0, 1.0), minf(delta * 3.0, 1.0))
-	var now_break := next_gap > 2500.0
-	if _in_break and not now_break:
-		# Comeback: Flash + Glut-Salve kuendigen den Wiedereinstieg an —
-		# erst auf dem naechsten Schlag (Strecke pulst nur im Takt).
-		_comeback_pending = true
-	_in_break = now_break
 
 	# --- Beat-exakte FX-Simulation ---
 	_nebula_kick = maxf(_nebula_kick - delta * 2.0, 0.0)
@@ -2355,7 +2343,6 @@ func _process(delta: float) -> void:
 	var bass_raw := SyncClock.band_energy(30.0, 250.0)
 	var treble_raw := SyncClock.band_energy(2000.0, 8000.0)
 	_bass = maxf(bass_raw, move_toward(_bass, 0.0, delta * 2.2))
-	_treble = maxf(treble_raw, move_toward(_treble, 0.0, delta * 3.0))
 	# SUB-BASS-KICK (30-100 Hz): Onset gegen gleitenden Mittelwert, kurzer
 	# gedeckelter Puls (Analyse bleibt Pre-EQ, Judgement unberuehrt).
 	var sub_raw := SyncClock.band_energy(30.0, 100.0)
@@ -2366,9 +2353,6 @@ func _process(delta: float) -> void:
 		_kick = 1.0
 		_kick_cooldown = 0.16
 	_kick = move_toward(_kick, 0.0, delta * 4.5)
-	if _clock.is_downbeat_edge:
-		_star_burst = 1.0
-	_star_burst = move_toward(_star_burst, 0.0, delta * 2.5)
 
 	var kiai_now := _clock.kiai
 	_kiai_mix = _clock.kiai_mix
@@ -2498,7 +2482,7 @@ func _process(delta: float) -> void:
 	# HYPERSPACE: Der Drop reisst die Sterne ~1.5s zu Lichtfaeden.
 	_warp_level = move_toward(_warp_level, 0.0, delta * 0.7)
 	_update_world_beat(fx)
-	_wings.advance(delta, _clock, bass_raw, treble_raw, _music_energy,
+	_wings.advance(delta, _clock, sub_raw, bass_raw, treble_raw, _music_energy,
 			_world_pulse, clampf(_groove_down, 0.0, 1.0), fx)
 
 	# REISE IM TAKT: Grundtempo folgt BPM (live aus BeatClock) und
@@ -2507,22 +2491,25 @@ func _process(delta: float) -> void:
 	var bpm_live := clampf((_clock.bpm if _clock.bpm > 1.0 else 140.0) / 140.0, 0.7, 1.6)
 	var cruise := 9.0 * bpm_live * (0.75 + (_music_energy * 0.45 + _kiai_mix * 0.5 + _density * 0.2) * fx)
 	# Komfort: Fluss UND Schub auf _flow (~40 %) — weniger Vection am Rand.
-	var surge_m := _surge * _flow
-	_star_scroll += delta * _flow * (cruise * (1.0 + surge_m) + (_warp_level * 55.0 + _star_burst * 18.0) * fx * _flow) * (1.0 - dock_mix * 0.75)
+	# Bei dichten Passagen traegt die Bahn den Takt. Der Himmel bleibt
+	# als ruhige Tiefenebene stehen und hat in Pausen wieder mehr Raum.
+	var sky_fx := fx * lerpf(0.72, 0.32, smoothstep(0.25, 0.95, _density2))
+	var surge_m := _surge * _flow * 0.25
+	_star_scroll += delta * _flow * (cruise * (0.65 + surge_m) + _warp_level * 18.0 * sky_fx * _flow) * (1.0 - dock_mix * 0.75)
 	# Panorama: ferne Sternen-Ebene stroemt langsamer (Parallaxe), gleicher
 	# Beat-Schub; Welt-Puls + minimaler Warp auf dem Schlag.
 	if _sky_mat != null:
 		_sky_phase += delta * _flow * (0.05 * cruise / 9.0 * (1.0 + surge_m * fx) + _warp_level * 0.45 * fx * _flow) * (1.0 - dock_mix * 0.75)
 		_sky_mat.set_shader_parameter(&"star_phase", _sky_phase)
-		_sky_mat.set_shader_parameter(&"beat_pulse", clampf(_world_pulse, 0.0, 1.0))
-		var sw := clampf(_warp_level * 0.7 + maxf(_surge, 0.0) * 0.05, 0.0, 1.0) * fx
+		_sky_mat.set_shader_parameter(&"beat_pulse", _world_pulse * sky_fx)
+		var sw := _warp_level * 0.28 * sky_fx
 		# Komfort: keine Warp-Streckung, kein Rollen der Sternen-Ebene.
 		_sky_mat.set_shader_parameter(&"warp", sw if sw > 0.03 and not _comfort else 0.0)
 		# Komfort-Regel: nie um die Blickachse rollen (Kopfschmerzen).
 		_sky_mat.set_shader_parameter(&"stars_rotation", Vector3.ZERO)
 	_update_theme_sky(delta)
 	# Kurze Streifen auf dem Schlag (radial, minimal), Hyperspace laenger.
-	var warp_stretch := 1.0 if _comfort else 			1.0 + maxf(_surge, 0.0) * 0.8 + _warp_level * 4.0 * fx
+	var warp_stretch := 1.0 if _comfort else 1.0 + _warp_level * 1.4 * sky_fx
 	var cy := _cam_pos.y + _cosmos_lift
 	for i in (0 if _2d else _star_seeds.size()):
 		var seed := _star_seeds[i]
@@ -2530,7 +2517,7 @@ func _process(delta: float) -> void:
 		# Mitte hinter der Strecke bleibt dunkel: Sterne nahe dem
 		# Fluchtpunkt schrumpfen weg (projizierter Abstand zur Bildmitte).
 		var rr := Vector2(seed.x, seed.y - cy).length() / maxf(_cam_pos.z - z, 0.5)
-		var sc := _star_scales[i] * smoothstep(0.07, 0.2, rr)
+		var sc := _star_scales[i] * smoothstep(0.14, 0.34, rr) * smoothstep(0.5, 6.0, _cam_pos.z - z)
 		# Streifen werden laenger UND schmaler (Lichtstrich statt Ellipse).
 		var basis := _star_rot[i] * Basis.from_scale(Vector3(sc * warp_stretch, sc / sqrt(warp_stretch), sc))
 		_star_mm.set_instance_transform(i, Transform3D(basis, Vector3(seed.x, seed.y, z)))
@@ -2549,7 +2536,7 @@ func _process(delta: float) -> void:
 	for fgm2 in _fg_neb_mats:
 		# Komfort: Nah-Parallaxe am Rand deutlich ruhiger.
 		fgm2.set_shader_parameter("drift", _nebula_drift * (1.4 if _comfort else 3.4))
-		fgm2.set_shader_parameter("energy", 0.35 + (_bass * 0.3 + _kick * 0.15 + _beat_env * 0.2) * fx)
+		fgm2.set_shader_parameter("energy", 0.22 + _music_energy * 0.35 * sky_fx)
 
 	# SONNENAUFGANG: waechst ueber das letzte Kapitel — Ankunft im Licht.
 	_sunrise = 0.0
@@ -2568,7 +2555,7 @@ func _process(delta: float) -> void:
 	# NAH-STAUB: rast mit dem Reisetempo an der Kamera vorbei.
 	if _dust_mm != null:
 		_dust_mat.set_shader_parameter("intensity",
-			(0.16 + _beat_env * 0.10 + _warp_level * 0.4) * fx)
+			(0.11 + _warp_level * 0.16) * sky_fx)
 		if fx > 0.0:
 			for di2 in _dust_seeds.size():
 				var ds: Vector3 = _dust_seeds[di2]
@@ -2609,12 +2596,12 @@ func _process(delta: float) -> void:
 			_nebula_mat2.set_shader_parameter("drift", _nebula_drift * 1.8)
 			_nebula_mat2.set_shader_parameter("pulse", _beat_env * 0.6)
 			_nebula_mat2.set_shader_parameter("energy",
-				0.4 + (_bass * 0.4 + _kick * 0.2 + _kiai_mix * 0.4) * fx + _beat_env * 0.15)
+				0.32 + (_bass * 0.3 + _kick * 0.12 + _kiai_mix * 0.3) * sky_fx)
 	# Horizont atmet mit Takt und Bass — verankert den Beat im ganzen Bild.
 	if _horizon_mat != null:
 		# Beim Docking glueht der Horizont waermer auf — Ankunftslicht.
 		_horizon_mat.set_shader_parameter("intensity",
-			(0.10 + _beat_env * 0.10 + _bass * 0.05 + dock_mix * 0.15 + _sunrise * 0.08) * (1.0 + _world_pulse * 0.3))
+			0.09 + (_world_pulse * 0.06 + _music_energy * 0.06 + dock_mix * 0.12 + _sunrise * 0.08) * sky_fx)
 	if _aurora_mat != null:
 		_aurora_mat.set_shader_parameter("drift", t / 1000.0)
 		_aurora_mat.set_shader_parameter("pulse", _beat_env)
@@ -2622,8 +2609,8 @@ func _process(delta: float) -> void:
 			pm2.set_shader_parameter("intensity", 0.85 + (_nebula_kick * 0.12 + _bass * 0.08) * fx)
 			pm2.set_shader_parameter("t", t / 1000.0)
 		_nebula_mat.set_shader_parameter("energy",
-			0.5 + (_bass * 0.6 + _kick * 0.25 + _sub * 0.1 + _kiai_mix * 0.9 + _nebula_kick * 0.4) * fx
-			+ _beat_env * 0.22 + _groove * 0.35)
+			0.5 + (_bass * 0.6 + _kick * 0.25 + _sub * 0.1 + _kiai_mix * 0.9 + _nebula_kick * 0.4) * sky_fx
+			+ _world_pulse * 0.16)
 	# Planeten atmen mit dem Bass, Sterne glitzern auf Hoehen.
 	# REISE-ROUTE: Planeten wandern ueber die Songdauer vorbei; der letzte
 	# ist das ZIEL — er steigt auf und schiebt sich im Docking gross mittig.
@@ -2653,7 +2640,7 @@ func _process(delta: float) -> void:
 		_rays_mat.set_shader_parameter("rot", t / 4300.0)
 		_rays_mat.set_shader_parameter("intensity",
 				(0.05 + _beat_env * 0.05 + _kiai_mix * 0.04 + dock_mix * 0.22 \
-				+ _sunrise * 0.11) * fx)
+				+ _sunrise * 0.11) * sky_fx)
 
 	# SONNENWANDERUNG: die Lichtrichtung aller Planeten wandert ueber den Song.
 	var sun_dir := Vector3(-0.55 + journey_p * 1.15, 0.35 - journey_p * 0.05, 0.75).normalized()
@@ -2685,10 +2672,7 @@ func _process(delta: float) -> void:
 	if _cosmos != null:
 		_cosmos.position = Vector3(0, -_cosmos_lift, 0)
 	if _star_mat != null:
-		# Im Hyperspace brennen die Lichtfaeden deutlich heller.
-		_star_mat.set_shader_parameter("intensity",
-			0.35 + (_treble * 0.30 + _kick * 0.10 + _sub * 0.05 + _star_burst * 0.15 + _warp_level * 0.5) * fx \
-			+ _beat_env * 0.07 + _world_pulse * 0.14)
+		_star_mat.set_shader_parameter("intensity", 0.12 + (0.23 + _warp_level * 0.12) * sky_fx)
 
 	_process_tail(t, delta)
 
@@ -2757,19 +2741,16 @@ func _on_beat_edge(beat_idx: int, downbeat: bool) -> void:
 	if _kiai_sweep_pending:
 		_kiai_sweep_pending = false
 		_spawn_kiai_sweep()
-	if _comeback_pending:
-		_comeback_pending = false
-		_star_burst = 1.0
 	# Sub-Thump auf dem Taktanfang (hoerbar UND fuehlbar, uebertoent die Musik
 	# nicht); die Huellkurve kommt aus BeatClock.
 	# BOSSKAMPF: ferne Wolken-Blitze auf den Kiai-Downbeats (Komfort: schwaecher).
 	if downbeat and (_world_theme == WorldTheme.BOSS or _world_theme == WorldTheme.STORM) 			and _kiai_mix > 0.5 and _fx_level() > 0.0:
 		var lmax := 0.5 if _world_theme == WorldTheme.STORM else 1.0
-		_theme_lightning = lmax * (0.6 if _comfort else 1.0)
+		_theme_lightning = lmax * (0.26 if _comfort else 0.45) * (1.0 - 0.5 * _density2)
 	if downbeat and _use_audio and _beat_player != null:
 		_beat_player.play()
 	# Glut-Funken (mehr bei hoher Combo/Kiai).
-	var n := int((2.2 + _kiai_mix * 2.2 + float(mini(core.combo / 100, 2))) * _fx_level())
+	var n := int((1.0 + _kiai_mix) * _fx_level()) if downbeat and _density2 < 0.72 else 0
 	for k in n:
 		var i := _ember_next % _ember_pos.size()
 		_ember_next += 1
@@ -2781,10 +2762,6 @@ func _on_beat_edge(beat_idx: int, downbeat: bool) -> void:
 		_ember_vel[i] = 0.5 + h * 0.8
 		_ember_life[i] = 1.6 + h2 * 1.2
 	_nebula_kick = 1.3 if downbeat else 1.0
-	# Kiai: gelegentliche Sternschnuppe am Himmel.
-	if (_kiai_mix > 0.5 and beat_idx % 8 == 4 and _fx_level() > 0.0) \
-			or _hash01(float(beat_idx) * 7.77) > 0.94:
-		_spawn_shooting_star(beat_idx)
 
 
 ## Hoehe des Takt-Schlags: Grundwert * Musikenergie (+ Notendichte),
@@ -2883,7 +2860,6 @@ func _update_kiai_sweeps(vt: float) -> void:
 func _start_drop_warp() -> void:
 	if _fx_level() <= 0.0:
 		return
-	_star_burst = 1.0
 	_warp_level = _themed_warp_cap(1.0)
 
 
@@ -3248,9 +3224,9 @@ func _update_chapters(vt: float, fx: float) -> void:
 		# Themen: Kiai = eine Stufe intensiver (heller, kraeftigerer Puls).
 		var themed := _world_theme != WorldTheme.GALAXY
 		_sky_mat.set_shader_parameter(&"brightness",
-				lerpf(0.95, 1.15 if themed else 1.2, _ch_kiai_w))
+				lerpf(0.92, 1.01, _ch_kiai_w) * (1.0 - 0.10 * _density2))
 		if themed:
-			_sky_mat.set_shader_parameter(&"kiai", _ch_kiai_w)
+			_sky_mat.set_shader_parameter(&"kiai", _ch_kiai_w * fx * 0.55)
 	_ch_w = w
 	_gal_col = (_gal_from.col as Color).lerp(ch.col, w)
 	_gal_col2 = (_gal_from.col2 as Color).lerp(ch.col2, w)
@@ -3258,11 +3234,9 @@ func _update_chapters(vt: float, fx: float) -> void:
 	_gal_scale = lerpf(float(_gal_from.scale), float(ch.scale), w)
 	_ch_kiai_w = lerpf(_ch_kiai_from, 1.0 if ch.kiai else 0.0, w)
 	var fxc := clampf(fx, 0.0, 1.0)
-	# Kiai-Kapitel: dichterer Sternenstrom, volle Aurora.
-	if _star_mm != null:
-		_star_mm.visible_instance_count = int(float(STAR_COUNT) * lerpf(0.7, 1.0, _ch_kiai_w * fxc))
+	# Keine zusaetzlichen Sterne beim Drop.
 	if _aurora_mat != null:
-		_aurora_mat.set_shader_parameter("amount", lerpf(0.3, 1.0, _ch_kiai_w) * maxf(fxc, 0.3))
+		_aurora_mat.set_shader_parameter("amount", lerpf(0.25, 0.52, _ch_kiai_w) * maxf(fxc, 0.3))
 	# VORBEIFLUG: waechst aus der Ferne heran und zieht weit seitlich oben
 	# vorbei (projizierter Abstand zur Bildmitte >= ~0.35, nie ueber der Bahn).
 	for fb in _flyby:
@@ -3345,8 +3319,8 @@ func _run_flight_event(ev: Dictionary, t: float) -> void:
 		"break_show":
 			_cosmos_lift_target = 2.4
 			var dur: float = maxf((float(ev.until) - t) / 1000.0, 1.2)
-			for i in 7:
-				var st := get_tree().create_timer(0.35 * float(i) + 0.2, false)
+			for i in 2:
+				var st := get_tree().create_timer(1.05 * float(i) + 0.2, false)
 				var comet_seed := int(t) + i * 41
 				st.timeout.connect(func():
 					if is_inside_tree() and not _ended:
@@ -5083,9 +5057,10 @@ func _update_beat_contract(delta: float = 0.016) -> void:
 		_bs_smooth += bs_d * clampf(delta * 20.0, 0.0, 1.0)
 	m.set_shader_parameter(&"beat_step", _bs_smooth if on else 0.0)
 	var down := WorldTheme.downbeat_pulse(_clock.bar_phase, _meter_at(_vt)) if on else 0.0
-	m.set_shader_parameter(&"downbeat_pulse", down * fx)
-	m.set_shader_parameter(&"kiai", _ch_kiai_w * fx if on else 0.0)
-	var drop_v := WorldTheme.drop_env(since_start, since_end, _comfort) * fx if on else 0.0
+	var sky_level := fx * lerpf(0.74, 0.38, _density2)
+	m.set_shader_parameter(&"downbeat_pulse", down * sky_level)
+	m.set_shader_parameter(&"kiai", _ch_kiai_w * sky_level if on else 0.0)
+	var drop_v := WorldTheme.drop_env(since_start, since_end, _comfort) * sky_level if on else 0.0
 	m.set_shader_parameter(&"drop", drop_v)
 	# Vorwaerts-Fluss (Sturm-Durchflug): Integral ueber beat_step, im Drop
 	# gedeckelt schneller (bis 1.8x), Komfort halb. Glatt: nur der Zuwachs von
@@ -5095,7 +5070,7 @@ func _update_beat_contract(delta: float = 0.016) -> void:
 	if on and dbs > 0.0 and dbs < 2.0:
 		_flow_phase += dbs * (1.0 + 0.8 * drop_v / WorldTheme.DROP_MAX) * (0.5 if _comfort else 1.0)
 	m.set_shader_parameter(&"flow_phase", _flow_phase)
-	m.set_shader_parameter(&"energy", _music_energy * fx if on else 0.0)
+	m.set_shader_parameter(&"energy", _music_energy * sky_level if on else 0.0)
 	m.set_shader_parameter(&"comfort", 1.0 if _comfort else 0.0)
 
 
