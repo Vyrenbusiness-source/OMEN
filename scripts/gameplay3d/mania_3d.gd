@@ -96,7 +96,6 @@ var _was_kiai := false
 var _edge_mats: Array[StandardMaterial3D] = []
 var _pad_mats: Array[ShaderMaterial] = []
 var _pad_flash: Array[float] = []
-var _line_mat: StandardMaterial3D
 var _ship: Node3D
 var _ship_glow_mat: ShaderMaterial
 var _horizon_mat: ShaderMaterial
@@ -110,13 +109,9 @@ var _ember_pos: Array[Vector3] = []
 var _ember_vel: Array[float] = []
 var _ember_life: Array[float] = []
 var _ember_next := 0
-## Laufende Downbeat-Wellen: {node, mat, time, peak} — Position pro Frame ueber
-## _note_z (folgt der SV wie die Noten).
-var _beat_waves: Array = []
 var _pad_nodes: Array[MeshInstance3D] = []
 var _planet_mats: Array[ShaderMaterial] = []
 var _nebula_kick := 0.0
-var _line_flash := 0.0
 ## Hitsound-Basispegel; der Hitsound-Regler (Settings.hitsound_volume) kommt dazu.
 const HIT_DB := -7.0
 const MISS_DB := -6.0
@@ -311,13 +306,10 @@ var _aurora_mat: ShaderMaterial
 var _kiai_mix := 0.0
 var _bass := 0.0
 var _treble := 0.0
-var _bass_avg := 0.0
 var _sub := 0.0
 var _sub_avg := 0.0
 var _kick := 0.0
 var _kick_cooldown := 0.0
-var _punch := 0.0
-var _punch_cooldown := 0.0
 var _star_burst := 0.0
 # Planeten-Referenzen fuer den Bass-Puls.
 var _planet_nodes: Array = []
@@ -969,7 +961,7 @@ func _build_world() -> void:
 	for sx in [-EDGE_X_BASE * _lane_k, EDGE_X_BASE * _lane_k]:
 		var edge := MeshInstance3D.new()
 		var ebox := BoxMesh.new()
-		ebox.size = Vector3(0.10, 0.03, absf(Z_FAR) + 8.0)
+		ebox.size = Vector3(0.055 * _lane_k, 0.025, absf(Z_FAR) + 8.0)
 		edge.mesh = ebox
 		edge.position = Vector3(sx, ROAD_Y, (Z_FAR + Z_LINE) * 0.5 + 2.0)
 		var em := _emissive_mat(_theme_col, 0.7)
@@ -999,11 +991,6 @@ func _build_world() -> void:
 		_fire_mats.append(fmat)
 		_world.add_child(fmesh)
 
-	# Kein durchgehender Querbalken mehr (stoerte optisch) — die Receptor-Pads
-	# selbst markieren den Hit-Moment. _line_mat bleibt als Puls-Traeger fuer
-	# die Beat-Werte bestehen und wird nur noch auf die Pads gespiegelt.
-	_line_mat = _emissive_mat(Color(1, 1, 1), 1.4)
-
 	# Receptor-Pads auf der Linie + Tasten-Labels davor.
 	var lane_grad := Gradient.new()
 	lane_grad.set_color(0, Color(1, 1, 1, 0.0))
@@ -1017,7 +1004,7 @@ func _build_world() -> void:
 	lane_fade.fill_to = Vector2(0, 1)
 	for i in RAIL_X.size():
 		# Receptor = exakt die Notenform: gleiches Quad (PAD_SIZE), gleicher
-		# Shader (note_disc, fill_alpha 0 -> reiner Ring), knapp unter der
+		# Shader (note_disc, mit dunkler Tastenmitte), knapp unter der
 		# Notenhoehe -> gleicher Durchmesser und gleiche Strichstaerke wie
 		# eine ankommende Note an der Linie.
 		var pad := MeshInstance3D.new()
@@ -1028,6 +1015,8 @@ func _build_world() -> void:
 		pad.position = Vector3(RAIL_X[i], ROAD_Y + PAD_Y, Z_LINE)
 		var pm := ShaderMaterial.new()
 		pm.shader = _note_shader
+		pm.set_shader_parameter("beveled", true)
+		pm.set_shader_parameter("receptor", true)
 		pm.set_shader_parameter("base_color", _pad_color(i))
 		pm.set_shader_parameter("rim_color", _pad_color(i) * PAD_IDLE)
 		pm.set_shader_parameter("fill_alpha", 0.0)
@@ -1085,6 +1074,7 @@ func _build_world() -> void:
 		lgm.albedo_color = Color(lane_c.r, lane_c.g, lane_c.b, 0.0)
 		# Verlauf: am Receptor sichtbar, zum Horizont hin weg (UV v=0 = fern).
 		lgm.albedo_texture = lane_fade
+		lgm.render_priority = -3
 		lg.material_override = lgm
 		_world.add_child(lg)
 		_lane_glow_mats.append(lgm)
@@ -1100,6 +1090,8 @@ func _build_world() -> void:
 		label.outline_modulate = Color(0, 0, 0, 0.85)
 		label.modulate = Color(0.82, 0.86, 0.95, 0.85)
 		label.no_depth_test = true
+		label.render_priority = 2
+		label.outline_render_priority = 1
 		# Billboard: Schrift steht immer plan zur Kamera — nicht schraeg
 		# auf der Bahn liegend (wirkte gestaucht/verzerrt).
 		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -1112,7 +1104,7 @@ func _build_world() -> void:
 		label.pixel_size *= _note_k
 		# Mittig IM Pad-Ring statt auf dessen vorderem Rand. Satzzeichen sitzen
 		# auf der Schrift-Grundlinie -> etwas anheben, damit sie mittig wirken.
-		label.position = Vector3(RAIL_X[i], ROAD_Y + PAD_Y + (0.18 if is_punct else 0.10), Z_LINE)
+		label.position = Vector3(RAIL_X[i], ROAD_Y + PAD_Y + (0.12 if is_punct else 0.0) * _note_k, Z_LINE)
 		_world.add_child(label)
 
 	_build_ship()
@@ -1183,39 +1175,27 @@ func _build_ship() -> void:
 
 
 func _build_horizon() -> void:
-	# Kein Fluchtpunkt-Blob mehr (sah stoerend aus) — der Nebel traegt den
-	# Himmel. Hier liegt nur noch die Beat-Wellen-Ebene.
-
-	# Beat-WELLEN statt Tick-Linien: eine Leuchtwelle rollt pro Beat ueber den
-	# Highway und trifft die Abfanglinie exakt auf dem Schlag.
+	# Die Fahrbahn laeuft unter den Pads weiter. Die Wellen enden an Z_LINE,
+	# die Trennlinien liegen auch bei 5K-7K genau zwischen den Notenbahnen.
 	var road := MeshInstance3D.new()
 	var rq := QuadMesh.new()
-	rq.size = Vector2(ROAD_W_BASE * _lane_k, absf(Z_FAR) + 6.0)
+	var z_near := Z_LINE + 4.0
+	rq.size = Vector2(ROAD_W_BASE * _lane_k, z_near - Z_FAR)
 	road.mesh = rq
 	road.rotation_degrees = Vector3(-90, 0, 0)
-	road.position = Vector3(0, ROAD_Y - 0.01, (Z_FAR + Z_LINE) * 0.5)
+	road.position = Vector3(0, ROAD_Y - 0.01, (Z_FAR + z_near) * 0.5)
+	road.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_road_mat = ShaderMaterial.new()
 	_road_mat.shader = load("res://shaders/road_wave.gdshader")
+	_road_mat.render_priority = -4
+	var gap := RAIL_X[1] - RAIL_X[0] if RAIL_X.size() > 1 else rq.size.x
+	_road_mat.set_shader_parameter("lane_count", float(RAIL_X.size()))
+	_road_mat.set_shader_parameter("lane_width", gap / rq.size.x)
+	_road_mat.set_shader_parameter("rail_x", EDGE_X_BASE / ROAD_W_BASE)
+	_road_mat.set_shader_parameter("line_y", (Z_LINE - Z_FAR) / rq.size.y)
 	_road_mat.set_shader_parameter("base_color", _theme_col)
 	road.material_override = _road_mat
 	_world.add_child(road)
-	if _world_theme == WorldTheme.MONOLITH:
-		# Dunkler Unterbau: Himmel-Panele scheinen sonst durch die Lanes.
-		var under := MeshInstance3D.new()
-		var uq := QuadMesh.new()
-		uq.size = rq.size
-		under.mesh = uq
-		var um := StandardMaterial3D.new()
-		um.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		um.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		um.albedo_color = Color(0.015, 0.016, 0.02, 0.88)
-		um.render_priority = -3
-		um.cull_mode = BaseMaterial3D.CULL_DISABLED
-		under.material_override = um
-		under.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		under.rotation_degrees = road.rotation_degrees
-		under.position = road.position - Vector3(0, 0.01, 0)
-		_world.add_child(under)
 
 
 func _build_starfield() -> void:
@@ -1734,6 +1714,7 @@ func _on_note_spawned(index: int) -> void:
 	disc.mesh = dq
 	var rim := ShaderMaterial.new()
 	rim.shader = _note_shader
+	rim.set_shader_parameter("beveled", true)
 	rim.set_shader_parameter("base_color", col)
 	# Gleicher Ring wie das Receptor-Pad (Quad, Shader, Kontur), nur in
 	# Notenfarbe und mit zart getoentem Kern -> landet deckungsgleich aufs Pad.
@@ -1783,7 +1764,7 @@ func _on_note_spawned(index: int) -> void:
 	if obj.is_hold:
 		beam = HoldBeam.new()
 		_world.add_child(beam)
-		beam.setup(0.92 * _note_k, col)
+		beam.setup(0.92 * _note_k, col, NOTE_SIZE * _note_k)
 		beam.set_span(root.position.z, _note_z(obj.end_time(), _time_ms()),
 				RAIL_X[obj.column], ROAD_Y + 0.28)
 
@@ -1995,8 +1976,8 @@ func _fire_laser(column: int, target: Vector3, power: float = 1.0) -> void:
 	var fm := ShaderMaterial.new()
 	fm.shader = _glow_shader
 	fm.set_shader_parameter("base_color", col.lerp(Color(1, 1, 1), 0.30))
-	# Halbiert ggue. frueher (1.1/1.35): Treffer bestaetigen, nicht blenden.
-	var peak := (0.55 if fx <= 0.0 else 0.68) * power
+	# Die Tastenmitte soll auch beim gleichzeitigen MAX-Ring erkennbar bleiben.
+	var peak := (0.40 + 0.10 * fx) * power
 	fm.set_shader_parameter("intensity", peak)
 	flash.material_override = fm
 	flash.position = target
@@ -2488,7 +2469,6 @@ func _process(delta: float) -> void:
 
 	# --- Beat-exakte FX-Simulation ---
 	_nebula_kick = maxf(_nebula_kick - delta * 2.0, 0.0)
-	_line_flash = maxf(_line_flash - delta * 4.0, 0.0)
 	# Glut faellt langsam, schwebt seitlich, verglimmt.
 	var burn := clampf((float(core.combo) - 150.0) / 200.0, 0.0, 1.0)
 	for i in _ember_pos.size():
@@ -2523,12 +2503,6 @@ func _process(delta: float) -> void:
 	var treble_raw := SyncClock.band_energy(2000.0, 8000.0)
 	_bass = maxf(bass_raw, move_toward(_bass, 0.0, delta * 2.2))
 	_treble = maxf(treble_raw, move_toward(_treble, 0.0, delta * 3.0))
-	_bass_avg = lerpf(_bass_avg, bass_raw, minf(delta * 1.5, 1.0))
-	_punch_cooldown = maxf(_punch_cooldown - delta, 0.0)
-	if bass_raw - _bass_avg > 0.16 and _punch_cooldown <= 0.0:
-		_punch = 1.0
-		_punch_cooldown = 0.12
-	_punch = move_toward(_punch, 0.0, delta * 6.0)
 	# SUB-BASS-KICK (30-100 Hz): Onset gegen gleitenden Mittelwert, kurzer
 	# gedeckelter Puls (Analyse bleibt Pre-EQ, Judgement unberuehrt).
 	var sub_raw := SyncClock.band_energy(30.0, 100.0)
@@ -2543,7 +2517,6 @@ func _process(delta: float) -> void:
 		_star_burst = 1.0
 	_star_burst = move_toward(_star_burst, 0.0, delta * 2.5)
 
-	var pulse: float = maxf(maxf(_beat_env, _bass * 1.05), _punch)
 	var kiai_now := _clock.kiai
 	_kiai_mix = _clock.kiai_mix
 	# STAERKE = MUSIK: Bass + Gesamtenergie, ueber ~1 Beat geglaettet —
@@ -2561,16 +2534,13 @@ func _process(delta: float) -> void:
 	if _clock.is_beat_edge:
 		_on_beat_edge(_clock.beat_index, _clock.is_downbeat_edge)
 	_update_groove(vt)
-	_update_beat_waves(vt)
 	# STRECKEN-PULS NUR AUS BEATCLOCK-KANTEN (Bild-Zeit): keine Bass-/Kick-
 	# Onsets auf Bahn, Kanten und Linie — die lagen beliebig zwischen den
 	# Schlaegen (gemessen 95 ms Phasenstreuung). Phase/Groove kommen aus
 	# _clock auf SyncClock.visual_time_ms, Energie ist ueber 1 Beat geglaettet.
 	var road_e := 0.5 + (_music_energy * 0.7 + _kiai_mix * 0.4 + _density * 0.35) * fx
 	if _road_mat != null:
-		_road_mat.set_shader_parameter("beat_phase", _clock.beat_phase)
 		_road_mat.set_shader_parameter("bar_phase", _clock.bar_phase)
-		_road_mat.set_shader_parameter("punch", clampf(_groove_down, 0.0, 1.0))
 		_road_mat.set_shader_parameter("wave_amount", fx)
 		_road_mat.set_shader_parameter("energy", road_e)
 		# Strecke bleibt in der Songfarbe (kein Timing-/Kiai-Farbkippen —
@@ -2578,39 +2548,19 @@ func _process(delta: float) -> void:
 		_road_mat.set_shader_parameter("base_color",
 				_theme_col * 0.5 if _world_theme == WorldTheme.MONOLITH else _theme_col)
 
-	# Die ABFANGLINIE pulsiert im Takt — der Hit-Moment ist hoerbar UND sichtbar.
-	_line_mat.emission_energy_multiplier = 1.1 + _beat_env * 1.6 + _line_flash * 1.0 \
-			+ _groove * 3.0
-	_line_mat.emission = Color(1, 1, 1).lerp(_theme_col, _kiai_mix * 0.4)
-	var pad_energy: Array[float] = []
 	var edge_themed := _world_theme != WorldTheme.GALAXY and _world_theme != WorldTheme.NEON
-	var beat_k := minf(maxf(_groove, 0.0), 1.0)
-	for i in _pad_mats.size():
-		var pf := clampf(_pad_flash[i], 0.0, 1.0)
-		if edge_themed:
-			# Themen-Welten: Ring ruhig unter den Noten, Beat max +15 %.
-			pad_energy.append((PAD_IDLE if fx > 0.0 else 0.75) * PAD_THEMED_K
-					* (1.0 + EDGE_THEMED_BEAT * beat_k * fx) + pf * PAD_PRESS)
-		else:
-			pad_energy.append((PAD_IDLE if fx > 0.0 else 0.75)
-					+ (pulse * 0.08 + _punch * 0.06 + _kick * 0.03) * fx
-					+ pf * PAD_PRESS + _groove * 1.0)
-		# Druck-Feedback: Ring waechst dezent (max 1.15), kein Ueberstrahlen.
-		# Der Takt-Schlag hebt nur die Helligkeit, Groesse hoechstens 1.04.
-		if i < _pad_nodes.size():
-			_pad_nodes[i].scale = Vector3.ONE * maxf(1.0 + (PAD_MAX_SCALE - 1.0) * pf,
-					1.0 + minf(_groove, 1.0) * 0.04)
+	# Ein Puls von der BeatClock. Bei sehr schnellen Maps bleiben die
+	# Taktanfaenge betont, Zwischenschlaege werden sanfter.
+	var beat_k := clampf(_groove, 0.0, 1.0)
 	for m in _edge_mats:
-		var ee := (0.28 if fx <= 0.0 else 0.4) \
-				+ (_music_energy * 0.9 + _density * 0.6
-				+ _kiai_mix * 0.7) * fx
+		var ee := 0.28 + (0.22 + _music_energy * 0.28 + _kiai_mix * 0.12) * fx
 		if edge_themed:
 			# Themen-Welten: Grundton ~40 %, Beat-Puls max +15 %, nie ueber
 			# 40 % der alten Obergrenze (Rand-Baender nicht ausbrennen lassen).
 			m.emission_energy_multiplier = minf(ee * EDGE_THEMED_K
-					* (1.0 + EDGE_THEMED_BEAT * beat_k * fx), EDGE_MAX_THEMED * EDGE_THEMED_K)
+					* (1.0 + EDGE_THEMED_BEAT * beat_k), EDGE_MAX_THEMED * EDGE_THEMED_K)
 		else:
-			m.emission_energy_multiplier = ee + _groove * 3.0
+			m.emission_energy_multiplier = ee + beat_k * 0.68
 
 	# ON FIRE: ab 97% Acc (und min. 30 gewerteten Noten) zuenden die Kanten —
 	# je naeher an 100%, desto hoeher die Flammen. Ab 99.5% kippt das Feuer
@@ -2630,7 +2580,7 @@ func _process(delta: float) -> void:
 		# (Beat-Anteil in rail_fire zusaetzlich gedaempft, _update_groove).
 		fmat3.set_shader_parameter("intensity",
 				_fire_level * 0.55 * EDGE_THEMED_K * (1.0 + EDGE_THEMED_BEAT * 0.5 * _beat_env) * fx
-				if edge_themed else _fire_level * (0.55 + 0.45 * _beat_env) * fx)
+				if edge_themed else _fire_level * (0.24 + 0.10 * beat_k) * fx)
 		fmat3.set_shader_parameter("heat", _fire_heat)
 		fmat3.set_shader_parameter("t", t / 1000.0)
 
@@ -2643,9 +2593,13 @@ func _process(delta: float) -> void:
 	# Farben werden pro Frame von der BASIS aus gemischt (kein Aufschaukeln).
 	var od := clampf(_overdrive, 0.0, 1.0)
 	for i in _pad_mats.size():
+		# Nur Eingaben und Treffer veraendern die Groesse, nie der Takt.
+		var pf := clampf(_pad_flash[i], 0.0, 1.0)
+		_pad_nodes[i].scale = Vector3.ONE * lerpf(1.0, PAD_MAX_SCALE, pf)
+		var idle := (PAD_IDLE if fx > 0.0 else 0.75) * (PAD_THEMED_K if edge_themed else 1.0)
 		var base_col := _pad_color(i)
 		if i < _pad_judge_col.size():
-			base_col = base_col.lerp(_pad_judge_col[i], clampf(_pad_flash[i], 0.0, 1.0) * 0.65)
+			base_col = base_col.lerp(_pad_judge_col[i], pf * 0.65)
 		var pcol := base_col.lerp(_theme_kiai, od * 0.45)
 		var pg := 0.0
 		var dark := 1.0
@@ -2654,7 +2608,9 @@ func _process(delta: float) -> void:
 			pcol = pcol.lerp(_pad_groove_col[i], pg * 0.55)
 			dark = 1.0 - _pad_dark[i] * 0.6
 		_pad_mats[i].set_shader_parameter("base_color", pcol)
-		_pad_mats[i].set_shader_parameter("rim_color", pcol * (pad_energy[i] + pg * 0.5) * dark)
+		# Zu hohe Werte werden nach der sRGB-Umrechnung weiss und blenden.
+		var rim_power := minf(idle + pf * PAD_PRESS + pg * 0.25, 1.25)
+		_pad_mats[i].set_shader_parameter("rim_color", pcol * rim_power * dark)
 	for em2 in _edge_mats:
 		var edge_col := Color(0.45, 0.47, 0.53) if fx <= 0.0 \
 				else _theme_col
@@ -2929,8 +2885,7 @@ func _apply_world_pulse() -> void:
 				0.09 * (1.0 + wp * 0.15) if themed_band else 0.12 * (1.0 + wp * 0.35))
 
 
-## Feuert EXAKT auf jeder Beat-Kante: Pad-Pulse, Glut-Spawn, Nebel-Tick,
-## Linien-Blitz (staerker auf Takt-Anfaengen).
+## Beat-Kante der Map fuer Streckenraender, Glut und Himmel.
 func _on_beat_edge(beat_idx: int, downbeat: bool) -> void:
 	# BEAT-REISE/WELT-PULS: Hoehe dieses Schlags (Huellkurven in _update_world_beat).
 	_edge_down = downbeat
@@ -2943,7 +2898,6 @@ func _on_beat_edge(beat_idx: int, downbeat: bool) -> void:
 		_spawn_kiai_sweep()
 	if _comeback_pending:
 		_comeback_pending = false
-		_line_flash = 1.0
 		_star_burst = 1.0
 	# Sub-Thump auf dem Taktanfang (hoerbar UND fuehlbar, uebertoent die Musik
 	# nicht); die Huellkurve kommt aus BeatClock.
@@ -2953,10 +2907,6 @@ func _on_beat_edge(beat_idx: int, downbeat: bool) -> void:
 		_theme_lightning = lmax * (0.6 if _comfort else 1.0)
 	if downbeat and _use_audio and _beat_player != null:
 		_beat_player.play()
-	# Downbeat-Welle: ein Lichtband rollt im Noten-Tempo vom Horizont zur
-	# Hit-Linie — der Takt wird als Raumwelle sichtbar.
-	if downbeat and _fx_level() > 0.0:
-		_spawn_beat_wave()
 	# Glut-Funken (mehr bei hoher Combo/Kiai).
 	var n := int((2.2 + _kiai_mix * 2.2 + float(mini(core.combo / 100, 2))) * _fx_level())
 	for k in n:
@@ -2969,13 +2919,7 @@ func _on_beat_edge(beat_idx: int, downbeat: bool) -> void:
 		_ember_pos[i] = Vector3(eside * (4.4 + h2 * 3.4), 3.0 + h * 2.5, Z_LINE - 2.0 - h2 * 14.0)
 		_ember_vel[i] = 0.5 + h * 0.8
 		_ember_life[i] = 1.6 + h2 * 1.2
-	# Nebel + Planeten ticken, Linie blitzt (Takt-Anfang staerker).
-	_nebula_kick = 1.0
-	_line_flash = maxf(_line_flash, 0.45)
-	if downbeat:
-		_line_flash = 1.0
-		# Takt-Anfang: der Nebel tickt staerker.
-		_nebula_kick = 1.3
+	_nebula_kick = 1.3 if downbeat else 1.0
 	# Kiai: gelegentliche Sternschnuppe am Himmel.
 	if (_kiai_mix > 0.5 and beat_idx % 8 == 4 and _fx_level() > 0.0) \
 			or _hash01(float(beat_idx) * 7.77) > 0.94:
@@ -2986,7 +2930,8 @@ func _on_beat_edge(beat_idx: int, downbeat: bool) -> void:
 ## Downbeat staerker, Kiai x1.6, Effekt-Stufe (Dezent ~50 %).
 func _groove_strength(downbeat: bool) -> float:
 	var s := lerpf(0.4, 1.0, _music_energy) + _density2 * 0.3
-	return s * (GROOVE_DOWN if downbeat else GROOVE_BEAT) \
+	var offbeat := GROOVE_BEAT * (1.0 - 0.55 * smoothstep(180.0, 320.0, _clock.bpm))
+	return s * (GROOVE_DOWN if downbeat else offbeat) \
 			* lerpf(1.0, GROOVE_KIAI, _kiai_mix) * _fx_level()
 
 
@@ -3063,9 +3008,6 @@ func _update_kiai_sweeps(vt: float) -> void:
 			if is_instance_valid(node):
 				node.queue_free()
 			_kiai_sweeps.remove_at(i)
-			if prog >= 1.0:
-				# Ankunft auf dem Schlag: die Linie leuchtet einmal auf.
-				_line_flash = 1.0
 		else:
 			var pr := clampf(prog, 0.0, 1.0)
 			# Leicht beschleunigend (Perspektive): hinten langsam, vorne zuegig.
@@ -3124,61 +3066,6 @@ func _spawn_shooting_star(seed_i: int) -> void:
 	tw.chain().tween_method(func(v): hm.set_shader_parameter("intensity", v), 1.3, 0.0, 0.7)
 	tw.tween_method(func(v): tm.set_shader_parameter("intensity", v), 0.55, 0.0, 0.7)
 	tw.finished.connect(root.queue_free)
-
-
-## Downbeat-Welle: dezentes Lichtband, das im Noten-Tempo (preempt) vom
-## Horizont zur Hit-Linie rollt — Beat als raeumliche Bewegung.
-func _spawn_beat_wave() -> void:
-	if _2d:
-		return
-	var wave := MeshInstance3D.new()
-	var wq := QuadMesh.new()
-	wq.size = Vector2(WAVE_W_BASE * _lane_k, 1.2)
-	wave.mesh = wq
-	var wm := ShaderMaterial.new()
-	wm.shader = _glow_shader
-	# Nur Songfarbe/Weiss auf dem Spielfeld (keine Fremdfarben-Wellen):
-	# Kiai/On Fire machen die Welle nur heller, nie bunter.
-	var wcol := _theme_col.lerp(Color(1, 1, 1), 0.15 + _kiai_mix * 0.2 + _fire_level * 0.2)
-	wm.set_shader_parameter("base_color", wcol)
-	var peak := (0.09 + _kiai_mix * 0.07) * _fx_level() * (0.7 + _music_energy * 0.6)
-	wm.set_shader_parameter("intensity", peak)
-	wave.material_override = wm
-	wave.rotation_degrees = Vector3(-90, 0, 0)
-	# Die Welle ist ein "Zeitpunkt" auf der Strecke wie eine Note: sie startet
-	# am fernen Ende (eine Sichtweite voraus) und laeuft mit der Map-SV zur Linie.
-	# Bild-Zeit (wie BeatClock): die Welle trifft die Linie exakt auf dem Schlag.
-	var t_now := _vt
-	var sm := core.scroll
-	var w_time := sm.time_at(sm.position(t_now) + core.preempt)
-	# Auf den naechsten Beat rasten: die Welle trifft die Linie genau auf dem Schlag.
-	w_time = _beat_ceil(w_time)
-	wave.position = Vector3(0, ROAD_Y + 0.015, _note_z(w_time, t_now))
-	_world.add_child(wave)
-	_beat_waves.append({"node": wave, "mat": wm, "time": w_time, "peak": peak})
-
-
-func _update_beat_waves(t: float) -> void:
-	var i := _beat_waves.size() - 1
-	while i >= 0:
-		var w: Dictionary = _beat_waves[i]
-		var node: MeshInstance3D = w.node
-		var w_time: float = w.time
-		if t >= w_time or not is_instance_valid(node):
-			if is_instance_valid(node):
-				node.queue_free()
-			_beat_waves.remove_at(i)
-		else:
-			var z := _note_z(w_time, t)
-			node.position.z = z
-			var prog := clampf((z - Z_FAR) / (Z_LINE - Z_FAR), 0.0, 1.0)
-			var peak: float = w.peak
-			# Wellen erst ab dem Horizont zeigen (auf den Schlag gerastet, s. Spawn);
-			# der Takt-Schlag laesst sie kurz aufleuchten.
-			node.visible = z >= Z_FAR
-			(w.mat as ShaderMaterial).set_shader_parameter("intensity",
-					lerpf(peak, 0.02, prog) * (1.0 + _groove * 1.6))
-		i -= 1
 
 
 ## Alle Stations-Meshes/Texturen einmalig laden — das Docking-Finale
@@ -3668,6 +3555,11 @@ func _build_hud() -> void:
 	var title := Label.new()
 	title.text = "%s — %s  ·  %s" % [_beatmap.artist(), _beatmap.title(), _beatmap.version_name()]
 	title.position = Vector2(24, 14)
+	if not _2d:
+		# Platz fuer die mittige Lebensleiste reservieren, auch bei langen Titeln.
+		title.anchor_right = 0.5
+		title.offset_right = -176
+		title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	title.add_theme_font_size_override("font_size", 14)
 	title.add_theme_color_override("font_color", Color(0.78, 0.82, 0.92))
 	title.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.75))
@@ -3724,11 +3616,11 @@ func _build_hud() -> void:
 	_hud.add_child(_top_fill)
 
 	# Rang links bei der Genauigkeit, rechts eine kompakte Zaehler-Gruppe.
-	var left := _stat_column(Vector2(0.085, 0.42))
-	_grade_label = _stat_block(left, "RANG", 72)  # gross: Rang muss im Spiel auf einen Blick lesbar sein
+	var left := _stat_column(true)
+	_grade_label = _stat_block(left, "RANG", 72)
 	_acc_label = _stat_block(left, "GENAUIGKEIT", 28)
-	var right := _stat_column(Vector2(0.915, 0.42))
-	_score_label = _stat_block(right, "PUNKTE", 30)
+	var right := _stat_column(false)
+	_score_label = _stat_block(right, "PUNKTE", 30 if _2d else 36)
 	_miss_label = _stat_block(right, "FEHLER", 24)
 	_notes_label = _stat_block(right, "NOTEN", 24)
 
@@ -3889,18 +3781,22 @@ func _update_break_overlay(t: float) -> void:
 		_break_ov.modulate.a *= BreakOverlay.clear_alpha(_breaks[idx].y - core.preempt, t)
 
 
-## HUD-Spalte: vertikal um anchor_pos zentriert, Bloecke mit festem Abstand.
-func _stat_column(anchor_pos: Vector2) -> VBoxContainer:
+## In 3D wachsen laengere Zahlen vom Aussenrand nach innen. In 2D
+## bleiben die Anzeigen mittig neben dem Spielfeld.
+func _stat_column(left: bool) -> VBoxContainer:
 	var v := VBoxContainer.new()
-	v.anchor_left = anchor_pos.x
-	v.anchor_right = anchor_pos.x
-	v.anchor_top = anchor_pos.y
-	v.anchor_bottom = anchor_pos.y
-	v.offset_left = -120
-	v.offset_right = 120
+	var margin := 0.085 if _2d else 0.04
+	v.anchor_left = margin if left else 1.0 - margin
+	v.anchor_right = v.anchor_left
+	v.anchor_top = 0.42
+	v.anchor_bottom = 0.42
+	v.offset_left = -120 if _2d else (0 if left else -210)
+	v.offset_right = 120 if _2d else (210 if left else 0)
+	if not _2d and not left:
+		v.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	v.grow_vertical = Control.GROW_DIRECTION_BOTH
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	v.add_theme_constant_override("separation", 22)
+	v.add_theme_constant_override("separation", 42 if left and not _2d else 22)
 	_hud.add_child(v)
 	return v
 
@@ -3926,7 +3822,15 @@ func _stat_block(column: VBoxContainer, caption: String, size: int) -> Label:
 	val.add_theme_color_override("font_color", Color(0.97, 0.98, 1.0))
 	val.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.6))
 	val.add_theme_constant_override("shadow_outline_size", 6)
-	val.add_theme_font_override("font", _tabular_font(val))
+	if _2d:
+		val.add_theme_font_override("font", _tabular_font(val))
+	else:
+		var align := HORIZONTAL_ALIGNMENT_LEFT if column.anchor_left < 0.5 else HORIZONTAL_ALIGNMENT_RIGHT
+		cap.horizontal_alignment = align
+		val.horizontal_alignment = align
+		cap.add_theme_font_override("font", UiTheme.heading_font(3))
+		cap.add_theme_color_override("font_color", Color(0.76, 0.78, 0.85))
+		val.add_theme_font_override("font", UiTheme.grade_font() if caption == "RANG" else UiTheme.heading_font())
 	block.add_child(val)
 	return val
 
@@ -5356,6 +5260,6 @@ func _update_theme_sky(delta: float) -> void:
 		# Horizont zum Spieler ueber einen ganzen Schlag (1 -> 0).
 		_theme_grid += delta * 1.2 * _bpm_factor * _flow * (1.0 + _kiai_mix * 0.5)
 		_sky_mat.set_shader_parameter(&"star_phase", _theme_grid)
-		var bp := pow(1.0 - clampf(_clock.beat_phase, 0.0, 1.0), 4.0) if _fx_level() > 0.0 else 0.0
+		var bp := clampf(_groove, 0.0, 1.0)
 		_sky_mat.set_shader_parameter(&"beat_pulse", bp * (0.7 if _comfort else 1.0))
-		_sky_mat.set_shader_parameter(&"grid_intensity", lerpf(1.0, 1.35, _ch_kiai_w))
+		_sky_mat.set_shader_parameter(&"grid_intensity", lerpf(0.42, 0.58, _ch_kiai_w))

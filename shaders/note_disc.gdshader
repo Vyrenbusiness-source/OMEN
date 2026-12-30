@@ -28,6 +28,9 @@ uniform float halo_strength = 0.8;
 uniform float master_alpha = 1.0;
 uniform float beat: hint_range(0.0, 1.0) = 0.0;
 uniform float approach: hint_range(0.0, 1.0) = 0.0;
+// Nur Mania 3D: geschliffener Rand und eingelassene Tastenmitte.
+uniform bool beveled = false;
+uniform bool receptor = false;
 
 const float R_CORE = 0.70;   // Kern bis hier, danach Ring
 const float R_RING = 0.93;   // Aussenkante Ring
@@ -85,6 +88,26 @@ void fragment() {
 	float edge_a = clamp(halo_strength, 0.0, 1.0) * 0.6 + 0.25;
 
 	float fill = clamp(fill_alpha / 0.7, 0.0, 1.0);
+	if (beveled) {
+		// In der Ferne bleibt der Ring ohne feine Details vollstaendig lesbar.
+		float detail = 1.0 - smoothstep(0.04, 0.17, aa);
+		float face = smoothstep(0.71, 0.79, d) * (1.0 - smoothstep(0.85, 0.93, d));
+		float glint = 1.0 - smoothstep(0.0, 0.048, abs(d - 0.87));
+		float top = clamp(0.5 - p.y * 0.55 + p.x * 0.16, 0.0, 1.0);
+		vec3 polished = rim * (0.50 + 0.41 * face + 0.17 * top);
+		polished += mix(rim, vec3(1.0), 0.72) * glint * (0.20 + 0.52 * top);
+		rim = mix(rim, polished, detail);
+		if (receptor) {
+			// Rauchglas fuer den Tastenbuchstaben, schmale Indexstriche im Ring.
+			float tick = 1.0 - smoothstep(0.016, 0.038, min(abs(p.x), abs(p.y)));
+			rim = mix(rim, vec3(0.95), tick * face * 0.8);
+			core = vec3(0.005, 0.008, 0.021) + base_color.rgb * (0.026 + 0.12 * d * d);
+			core += base_color.rgb * (0.16 * smoothstep(0.58, 0.70, d));
+			fill = 0.91;
+		} else {
+			core *= 1.0 + detail * (0.30 * top - 0.12);
+		}
+	}
 	float ea = edge_a * max(fill, 0.4);
 	// Vormultiplizierte Farbe / Deckung -> saubere AA-Kanten ohne Saum.
 	vec3 pc = core * in_core * fill + rim * ring + edge_col * outline * ea;

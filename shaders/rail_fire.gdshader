@@ -2,7 +2,7 @@ shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_disabled;
 
 // ON-FIRE-Streckenkanten: prozedurales Feuer, das bei hoher Accuracy
-// zuendet. UV.x laeuft entlang der Strecke, UV.y ist die Hoehe (0 unten).
+// zuendet. Beim QuadMesh liegt UV.y = 1 am Fuss der Wand.
 //  intensity: 0..1 (0 = aus) · heat: 0 = Glut, 1 = Perfection-Plasma.
 
 uniform vec3 base_color: source_color = vec3(1.0, 0.5, 0.15);
@@ -48,18 +48,16 @@ float fbm(vec2 p) {
 
 void fragment() {
 	// Weiche Flammen: niedrigere Frequenz, Noise scrollt nach oben.
-	vec2 uv = vec2(UV.x * 18.0, UV.y * 2.0);
+	float height = 1.0 - UV.y;
+	vec2 uv = vec2(UV.x * 24.0, height * 2.5);
 	float n = fbm(uv + vec2(t * 0.3, -t * 2.4));
 	float n2 = fbm(uv * 1.5 + vec2(-t * 0.2, -t * 3.2) + 17.0);
 	float shape = n * 0.7 + n2 * 0.45;
 	// Weicher Verlauf statt hartem Clamp: Zungen laufen sanft aus.
-	float fire = smoothstep(0.0, 1.0, clamp(shape * 1.6 - UV.y * 1.3, 0.0, 1.0))
-			* (1.0 - UV.y * 0.5);
-	fire = pow(fire, 1.2);
-	// Glut am Fuss, weicher Ausklang nach oben.
-	fire *= smoothstep(1.0, 0.55, UV.y);
+	float fire = smoothstep(0.0, 1.0, shape * 1.8 - height * 1.65);
+	fire *= 1.0 - smoothstep(0.0, 0.92, height);
 	vec3 col = mix(base_color, vec3(1.0, 0.9, 0.6), fire * 0.55);
-	col = mix(col, hot_color, heat);
+	col = mix(col, hot_color, heat * (0.25 + 0.65 * fire));
 	float pulse = 1.0 + beat_flash * 0.5 + downbeat * 0.25 + music_energy * 0.1;
 	float a = fire * clamp(intensity, 0.0, 1.0);
 	ALBEDO = col * a * 1.5 * pulse;

@@ -1,16 +1,17 @@
 shader_type spatial;
-render_mode unshaded, blend_add, depth_draw_never, cull_disabled;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
 
 // Beat-Wellen auf dem Highway: weiche Leuchtbaender rollen zur Abfanglinie
-// und treffen sie EXAKT auf dem Schlag. UV.y: 0 = fern, 1 = Linie.
-//  beat_phase 0..1  -> kleine Welle pro Beat
-//  bar_phase  0..1  -> breitere, hellere Welle pro Takt
-//  punch            -> Bass-Kick verstaerkt kurz alles
+// und treffen sie auf dem Schlag. Alle Abstaende relativ zur Quad-Groesse.
+//  bar_phase  0..1  -> eine Welle pro Takt
+//  beat_flash       -> kurzer Akzent auf den Kanten
 
+uniform float lane_count = 4.0;
+uniform float lane_width = 0.20238;
+uniform float rail_x = 0.42857;
+uniform float line_y = 1.0;
 uniform vec3 base_color: source_color = vec3(0.15, 0.75, 1.0);
-uniform float beat_phase = 0.0;
 uniform float bar_phase = 0.0;
-uniform float punch = 0.0;
 uniform float energy = 1.0;
 uniform float wave_amount = 1.0;
 // NASSE BAHN: der Himmel spiegelt sich Richtung Horizont (Fresnel-artig).
@@ -30,43 +31,53 @@ float band(float x, float center, float width) {
 	return exp(-d * d * 3.0);
 }
 
-// Antialiaste feine Linie: Breite folgt der Pixelableitung.
-float aa_line(float x, float center, float w) {
-	float fw = max(fwidth(x), 1e-5);
-	float d = abs(x - center);
-	return 1.0 - smoothstep(w * 0.5, w * 0.5 + fw * 1.5, d);
+// Feine Markierungen in der Ferne ausblenden, bevor sie flimmern.
+float stripe(float d, float radius, float pixel) {
+	return (1.0 - smoothstep(radius - pixel, radius + pixel, d))
+			* min(1.0, 2.0 * radius / pixel);
 }
 
 void fragment() {
-	float y = UV.y;
-	// Beat-Welle: schmal, weich.
-	float w1 = band(y, beat_phase, 0.07) * 0.26;
-	// Takt-Welle: breiter, zurueckhaltend.
-	float w2 = band(y, bar_phase, 0.12) * 0.46;
-	// Naehe zur Linie verstaerkt (Aufmerksamkeit dort).
-	float lift = 0.35 + 0.65 * y;
-	float glow = (w1 + w2) * wave_amount * lift * energy * (1.0 + punch * 0.7);
-	// Spur-Separatoren: drei feine, antialiaste Laengslinien.
-	float sep = aa_line(UV.x, 0.25, 0.012) + aa_line(UV.x, 0.50, 0.012) + aa_line(UV.x, 0.75, 0.012);
-	glow += sep * 0.03 * energy * (1.0 + beat_flash * 2.0 + downbeat * 0.8);
-	// Beat-Querschlag: sitzt auf der Abfanglinie und laeuft in ~0.15 s
-	// nach hinten (beat_flash 1 -> 0 = Linie -> 0.28 UV zurueck).
-	float bar_y = 1.0 - (1.0 - beat_flash) * 0.28;
-	float bar = band(y, bar_y, 0.035) * beat_flash * (0.16 + 0.10 * downbeat);
-	glow += bar * (0.5 + 0.5 * y) * (1.0 + music_energy * 0.4);
-	// Sehr dezentes Energie-Gitter (Querlinien, wandern mit der Beat-Phase).
-	float gy = fract(y * 14.0);
-	float gfw = max(fwidth(y * 14.0), 1e-5);
-	float grid = 1.0 - smoothstep(0.02, 0.02 + gfw * 1.5, min(gy, 1.0 - gy));
-	glow += grid * 0.012 * energy * lift;
-	// Naehe-Gradient: die Road wird zur Abfanglinie hin sanft heller.
-	glow += pow(y, 3.0) * 0.09 * energy * (1.0 + music_energy * 0.25);
-	// Tiefen-Fade zum Horizont.
-	glow *= smoothstep(0.0, 0.18, y);
-	// Seitlicher Fade (nicht ueber die Rails hinausbrennen).
-	float sx = 1.0 - smoothstep(0.70, 1.0, abs(UV.x * 2.0 - 1.0));
-	// Nass-Reflexion: flacher Blick zum Horizont spiegelt den Himmel.
-	float refl = pow(1.0 - y, 2.2) * refl_amount;
-	ALBEDO = base_color * glow * sx + sky_color * refl * sx;
-	ALPHA = clamp(glow * sx + refl * sx * 0.8, 0.0, 1.0) * 0.6;
+	float x = abs(UV.x - 0.5);
+	float y = UV.y / line_y;
+	float px = max(fwidth(UV.x), 0.00001);
+	float py = max(fwidth(y), 0.00001);
+	float near_fade = smoothstep(0.0, 0.48, y);
+	float front = 1.0 - smoothstep(1.0, 1.034, y);
+	float rail = x - rail_x;
+	float deck = 1.0 - smoothstep(0.037, 0.067, rail);
+	vec3 tint = mix(vec3(0.34, 0.44, 0.64), base_color, wave_amount);
+	vec3 light = mix(tint, vec3(0.72, 0.84, 1.0), 0.28);
+
+	// Rauchglas unter den Noten. Eine schmale Fuge statt heller Innenrails.
+	float lane = (UV.x - 0.5) / lane_width + 0.5 * lane_count;
+	float seam = abs(fract(lane + 0.5) - 0.5) * lane_width;
+	float inner = 1.0 - smoothstep(0.5 * lane_count - 0.5, 0.5 * lane_count, x / lane_width);
+	float joint = stripe(seam, 0.00115, px) * inner;
+	vec3 color = vec3(0.003, 0.004, 0.011) + tint * 0.009;
+	color += light * (0.010 * smoothstep(0.05, 0.46, seam / lane_width));
+	color += light * joint * 0.065;
+	color += sky_color * (0.18 * refl_amount * pow(max(1.0 - y, 0.0), 2.2));
+
+	// Licht laeuft im Takt vor allem an den Raendern entlang. Die Mitte
+	// bleibt auch bei hohen BPM und gleichzeitigem Downbeat ruhig.
+	float wave = band(y, bar_phase, 0.14) * wave_amount * front;
+	wave *= (0.35 + 0.65 * near_fade) * min(energy, 1.5);
+	float spill = exp(-abs(rail) * 30.0);
+	color += tint * spill * (0.07 + 0.18 * wave + 0.03 * music_energy + 0.15 * beat_flash);
+	color += light * band(rail, 0.0, 0.017) * (0.12 + 0.20 * beat_flash);
+	color += tint * band(y, 0.994, 0.043) * (0.014 + 0.015 * downbeat);
+
+	// Beidseitige Lichtsegmente und eine feine aeussere Einfassung.
+	float cell = (1.0 - y) * 17.0;
+	float d = abs(fract(cell + 0.5 + rail * 6.0) - 0.5);
+	float segment = stripe(d, 0.315, py * 17.0 + px * 6.0);
+	float lamps = stripe(abs(rail - 0.025), 0.007, px) * segment;
+	float trim = stripe(abs(rail - 0.043), 0.0013, px);
+	color += light * (lamps * (0.20 + 0.68 * wave + 0.55 * beat_flash) + trim * 0.16) * near_fade;
+	// Kurze Lichtmarken zwischen den Pads, keine durchgehende Querlinie.
+	float mark = stripe(seam, 0.0024, px) * inner * stripe(abs(y - 0.992), 0.004, py);
+	color += light * mark * (0.42 + 0.24 * beat_flash * wave_amount);
+	ALBEDO = color;
+	ALPHA = deck * (0.82 + 0.12 * near_fade);
 }

@@ -50,5 +50,9 @@ void fragment() {
 	}
 	// Weiche Vignette.
 	col *= 1.0 - vignette * smoothstep(0.45, 0.95, d);
+	// Ruhige Leseflaeche hinter Rang und Score, ohne sichtbare HUD-Kaesten.
+	float sides = smoothstep(0.22, 0.46, abs(c.x));
+	float stats = 1.0 - smoothstep(0.08, 0.32, abs(SCREEN_UV.y - 0.42));
+	col *= 1.0 - 0.68 * sides * stats;
 	COLOR = vec4(col, 1.0);
 }

@@ -121,6 +121,7 @@ func setup(rail_x: Array[float] = [-2.55, -0.85, 0.85, 2.55], z_line: float = 3.
 	_plasma.position = Vector3(_rail_mid, road_y + 0.006, z_line)
 	_plasma_mat = ShaderMaterial.new()
 	_plasma_mat.shader = plasma_shader
+	_plasma_mat.render_priority = -3  # unter den Pad-Ringen und ihren Tasten
 	_plasma_mat.set_shader_parameter(&"mode", 0.0)
 	_plasma_mat.set_shader_parameter(&"intensity", 0.0)
 	_plasma.material_override = _plasma_mat
@@ -136,6 +137,7 @@ func setup(rail_x: Array[float] = [-2.55, -0.85, 0.85, 2.55], z_line: float = 3.
 	_aura.position = Vector3(_rail_mid, road_y + 0.003, z_line + 0.1 + 1.2)
 	_aura_mat = ShaderMaterial.new()
 	_aura_mat.shader = plasma_shader
+	_aura_mat.render_priority = -3
 	_aura_mat.set_shader_parameter(&"mode", 1.0)
 	_aura_mat.set_shader_parameter(&"intensity", 0.0)
 	_aura.material_override = _aura_mat
@@ -245,7 +247,7 @@ func update(delta: float, beat_phase: float, beat_env: float, combo: int,
 		_apply_stream(_stream_mats[i], _streams[i], s_int, col, beats, env, w4, i, music_energy)
 		_apply_stream(_wall_mats[i], _walls[i], wall_int, col, beats, env, w4, i, music_energy)
 
-	var p_int := clampf(w2 * (0.78 + w4 * 0.17) * kiai_gain, 0.0, 1.0)
+	var p_int := w2 * (0.28 + w4 * 0.08) * kiai_gain
 	_plasma.visible = p_int > 0.002
 	if _plasma.visible:
 		_plasma_mat.set_shader_parameter(&"intensity", p_int)
