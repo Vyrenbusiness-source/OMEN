@@ -64,6 +64,7 @@ var _combo_out := false
 var _beat_env := 0.0
 var _line_y := -1.0
 var _below_pads := false
+var _timing_width := 0.0
 
 
 func setup(theme: Color, below_pads: bool = false) -> void:
@@ -120,9 +121,15 @@ func _make_label(text: String, font: Font, size_px: int, col: Color) -> Label:
 
 
 ## Abfanglinie in Pixeln (Viewport-Koordinaten). Ohne Aufruf: 84 % Hoehe.
-func place(line_y: float) -> void:
+func place(line_y: float, timing_width: float = 0.0) -> void:
 	_line_y = line_y
+	_timing_width = timing_width
 	_layout()
+
+
+## Gleiche Grundlinie fuer Kombo, Timing und Wertung in 3D.
+static func footer_center(height: float) -> float:
+	return height - maxf(18.0, roundf(height * 0.042))
 
 
 func _notification(what: int) -> void:
@@ -137,25 +144,26 @@ func _layout() -> void:
 	var ly := _line_y if _line_y >= 0.0 else vs.y * 0.84
 	var cx := vs.x * 0.5
 	if _below_pads:
-		# Eine Zeile zwischen Pads und Fehlerleiste. Die Leseflaeche bleibt frei.
-		var px := clampi(roundi(vs.y * 0.041), 18, 40)
-		var row_y := vs.y - 31.0 - px * 0.47
+		# Nebeneinander, damit die mittlere Taste bei 5K und 7K frei bleibt.
+		var px := clampi(roundi(vs.y * 0.040), 16, 40)
+		var row_y := footer_center(vs.y)
+		var gap := _timing_width * 0.5 + roundf(px * 0.24)
 		var half := px * 3.6
 		var box := Vector2(half, 60.0)
 		_combo.add_theme_font_size_override("font_size", px)
 		_combo.add_theme_constant_override("outline_size", 4)
 		_combo.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		_combo.size = box
-		_combo.position = Vector2(cx - half - 7.0, row_y - 30.0)
+		_combo.position = Vector2(cx - half - gap, row_y - 30.0)
 		_combo.pivot_offset = Vector2(half, 30)
 		for l in _judges:
 			l.add_theme_font_size_override("font_size", roundi(px * 0.86))
 			l.add_theme_constant_override("outline_size", 4)
 			l.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 			l.size = box
-			l.position = Vector2(cx + 7.0, row_y - 30.0)
+			l.position = Vector2(cx + gap, row_y - 30.0)
 			l.pivot_offset = Vector2(0, 30)
-		_early.position = Vector2(cx + px * 3.4, row_y) - BOX * 0.5
+		_early.position = Vector2(cx + gap + px * 2.4 + 16.0, row_y) - BOX * 0.5
 		_late.position = _early.position
 		return
 	var jy := ly - judge_gap
@@ -251,4 +259,4 @@ func _process(delta: float) -> void:
 		else:
 			var bp := clampf(_ct / COMBO_BUMP_S, 0.0, 1.0)
 			var be := 1.0 - pow(1.0 - bp, 2.0)
-			_combo.scale = Vector2.ONE * lerpf(COMBO_BUMP, 1.0, be) * breath
+			_combo.scale = Vector2.ONE * lerpf(1.065 if _below_pads else COMBO_BUMP, 1.0, be) * breath

@@ -28,6 +28,7 @@ varying flat float mist;
 varying flat float pitch;
 varying float distance_z;
 varying flat float hit;
+varying flat float crest;
 
 void vertex() {
 	float index = INSTANCE_CUSTOM.r;
@@ -45,6 +46,9 @@ void vertex() {
 	float contact = side < 0.0 ? hits.x : hits.y;
 	hit = contact * (1.0 - smoothstep(0.0, 5.2, abs(depth - (1.0 - contact) * 24.0)));
 	float wave = 1.0 - smoothstep(0.0, 0.19, abs(depth / 49.0 - (1.0 - bar_phase)));
+	// Gleichmaessig versetzte Lichtkaemme statt gleichzeitig aufblitzender Spitzen.
+	// Der vorderste Kamm startet genau auf dem Schlag an der Trefferlinie.
+	crest = fract(beat_phase + depth / (spacing * 6.0));
 	light_level = strength * (0.25 + 0.58 * pitch + pulse + wave * 1.25 + drop * 0.35);
 
 	vec3 p = VERTEX + 0.5;
@@ -118,8 +122,11 @@ void fragment() {
 	float tip = smoothstep(0.78, 1.0, u);
 	// Verlaeufe liegen auf den Flaechen selbst und behalten ihre Perspektive.
 	vec3 tint = mix(line_color, accent_color, 0.12 + 0.44 * u + 0.2 * drop);
-	vec3 lamp = mix(tint, vec3(1.0), 0.18 + 0.33 * tip);
-	float metal = 0.008 + 0.025 * side_face + 0.07 * pow(1.0 - v, 4.0);
+	vec3 lamp = mix(tint, vec3(1.0), 0.12 + 0.18 * tip);
+	float metal = 0.007 + 0.022 * side_face + 0.075 * pow(max(1.0 - v, 0.0), 4.0);
+	// Schmaler Gegenreflex auf der gefasten Flanke der Boegen.
+	float bevel = smoothstep(0.74, 0.95, v) * (1.0 - smoothstep(0.95, 1.0, v));
+	metal += bevel * (0.036 + 0.058 * tip);
 	vec3 base = (vec3(0.003, 0.005, 0.012) + tint * metal) * (0.52 + light_level * 0.62);
 	float light = strip * (0.65 + 0.95 * u) + top * tip + edge_highlight * 0.32;
 	if (support) {
@@ -129,7 +136,7 @@ void fragment() {
 	}
 	float meter = 1.0 - smoothstep(0.0, 0.16, u - (0.2 + 0.76 * pitch));
 	// Ein Lichtkamm steigt pro Schlag aus dem Fuss auf, die Pegel folgen der Musik.
-	float climb = 1.0 - smoothstep(0.0, 0.18, abs(u - (1.25 * beat_phase - 0.12)));
+	float climb = 1.0 - smoothstep(0.0, 0.18, abs(u - (1.36 * crest - 0.18)));
 	float flare = part == 1.0 ? climb * (0.35 + bands.w) : 0.0;
 	float core = light * (0.46 + meter * 1.40 + flare * 3.0);
 	vec3 emission = lamp * core * light_level;
@@ -144,5 +151,9 @@ void fragment() {
 	if (part < 2.5) {
 		emission += lamp * hit * strength * (0.12 + light * 2.2);
 	}
-	ALBEDO = base + emission * mist;
+	// Gemeinsame Schulter fuer alle RGB-Kanaele. Selbst bei ueberlagerten
+	// Treffern und Downbeats bleibt die Farbe der Welt im Leuchtstreifen.
+	float peak = max(emission.r, max(emission.g, emission.b));
+	float shoulder = 1.0 + 0.56 * max(peak - 0.55, 0.0);
+	ALBEDO = base + emission * (mist / shoulder);
 }

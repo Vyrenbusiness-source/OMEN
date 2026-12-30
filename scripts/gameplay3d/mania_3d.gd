@@ -1203,6 +1203,9 @@ func _build_starfield() -> void:
 	inst.multimesh = _star_mm
 	_star_mat = ShaderMaterial.new()
 	_star_mat.shader = _glow_shader
+	# Die Bahn ist transparent (Prioritaet -4). Auch nahe Sterne gehoeren
+	# dahinter, sonst ziehen beim Drop helle Striche ueber die Noten.
+	_star_mat.render_priority = -5
 	_star_mat.set_shader_parameter("base_color", Color(1, 1, 1))
 	_star_mat.set_shader_parameter("intensity", 0.35)
 	inst.material_override = _star_mat
@@ -2340,15 +2343,12 @@ func _process(delta: float) -> void:
 			_ember_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), pos))
 	if _ember_mat != null:
 		_ember_mat.set_shader_parameter("base_color", _theme_col.lerp(Color(1, 1, 1), burn * 0.5))
-	# Rand-Glut: Combo laesst den Bildschirmrand gluehen, ab ~150 brennt er.
+	# Nur die Raender atmen. Kein dauerhaft orangefarbener Film im Kiai.
 	if _vignette_mat != null:
-		# Kein roter HP-Alarm am Bildschirmrand mehr (faerbte das Spielfeld) —
-		# Warnung zeigt nur die HP-Leiste.
-		_vignette_mat.set_shader_parameter("intensity",
-			(clampf(float(core.combo) / 200.0, 0.0, 1.0) * 0.26 + _kiai_mix * 0.10
-			+ _overdrive * 0.10) * fx + _beat_env * 0.045)
-		_vignette_mat.set_shader_parameter("burn", burn * 0.65)
-		_vignette_mat.set_shader_parameter("glow_color", _theme_col)
+		var edge_heat := clampf(float(core.combo) / 200.0, 0.0, 1.0) * 0.13
+		edge_heat += _kiai_mix * 0.055 + _overdrive * 0.035 + _clock.beat_env * 0.05
+		_vignette_mat.set_shader_parameter("intensity", edge_heat * fx)
+		_vignette_mat.set_shader_parameter("burn", burn * (0.10 if _comfort else 0.22))
 		_vignette_mat.set_shader_parameter("t", t / 1000.0)
 
 	# Musikreaktivitaet.
@@ -3408,6 +3408,7 @@ func _build_hud() -> void:
 		_vignette_mat = ShaderMaterial.new()
 		_vignette_mat.shader = load("res://shaders/screen_glow.gdshader")
 		_vignette_mat.set_shader_parameter("glow_color", _theme_col)
+		_vignette_mat.set_shader_parameter("burn_color", _theme_kiai)
 		vignette.material = _vignette_mat
 		_hud.add_child(vignette)
 
@@ -3472,7 +3473,8 @@ func _build_hud() -> void:
 	_top_fill = ColorRect.new()
 	_top_fill.anchor_right = 0.0
 	_top_fill.offset_bottom = 4
-	_top_fill.color = Color(UiTheme.ACCENT.r, UiTheme.ACCENT.g, UiTheme.ACCENT.b, 0.75)
+	var progress_color := UiTheme.ACCENT if _2d else _theme_col.lerp(Color.WHITE, 0.16)
+	_top_fill.color = Color(progress_color, 0.75)
 	_top_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hud.add_child(_top_fill)
 
@@ -3565,7 +3567,7 @@ func _place_hud_to_line() -> void:
 		_judge_disp.judge_gap = line_y - jy_s
 		_judge_disp.combo_gap = jy_s - _pf2d.to_screen(Vector2(0.0, cy_c)).y
 		_judge_disp.position.x = _pf2d.screen_field_rect().get_center().x - vs.x * 0.5
-	_judge_disp.place(line_y)
+		_judge_disp.place(line_y)
 	if _pf2d != null:
 		# 2D: UR-Leiste IM Spielfeld unten (nie breiter als das Feld), nicht
 		# quer ueber Bildschirm/Tastenbeschriftung; bei Scroll nach oben oben.
@@ -3584,7 +3586,12 @@ func _place_hud_to_line() -> void:
 			_hp_bar.offset_top = -30.0 if a > 0.0 else 6.0
 			_hp_bar.offset_bottom = -6.0 if a > 0.0 else 30.0
 		return
-	_err_bar.position = Vector2((vs.x - _err_bar.size.x) * 0.5, vs.y - _err_bar.size.y)
+	var timing_width := clampf(roundf(vs.x * 0.20), 128.0, 300.0)
+	_err_bar.custom_minimum_size.x = timing_width
+	_err_bar.size.x = timing_width
+	_err_bar.position = Vector2((vs.x - timing_width) * 0.5,
+			JudgeDisplay.footer_center(vs.y) - _err_bar.size.y * 0.5)
+	_judge_disp.place(line_y, timing_width)
 
 
 ## Intro (lange Vorlaeufe) und Pausen ohne Noten fuer das BreakOverlay.
