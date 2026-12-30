@@ -16,6 +16,7 @@ const MIN_DROP_GAP_BARS := 8
 var _times := PackedFloat64Array()   # sortierte Notenzeiten
 var _grid_values := PackedFloat32Array()
 var _drops := PackedFloat64Array()
+var _drop_beats := PackedFloat64Array()
 var _sections := PackedFloat64Array()
 var _beat_ms := 500.0
 var _bar_ms := 2000.0
@@ -27,6 +28,7 @@ func build(beatmap: Beatmap) -> void:
 	_times = PackedFloat64Array()
 	_grid_values = PackedFloat32Array()
 	_drops = PackedFloat64Array()
+	_drop_beats = PackedFloat64Array()
 	_sections = PackedFloat64Array()
 	_beat_ms = 500.0
 	_bar_ms = 2000.0
@@ -81,6 +83,17 @@ func build(beatmap: Beatmap) -> void:
 		_grid_values[i] = clampf(v, 0.0, 1.0)
 
 	_find_drops(beatmap)
+	# Tempo am Einsatz festhalten. Ein Tempowechsel mitten im Ausklang
+	# darf die schon laufende Welle nicht vor- oder zurueckspringen lassen.
+	var point := 0
+	var beat := _beat_ms
+	for drop in _drops:
+		while point < beatmap.timing_points.size() and beatmap.timing_points[point].time <= drop:
+			var tp := beatmap.timing_points[point] as TimingPoint
+			if tp.uninherited and tp.beat_length > 0.0:
+				beat = tp.beat_length
+			point += 1
+		_drop_beats.append(clampf(beat, 220.0, 900.0))
 	_find_sections(beatmap, end_t)
 
 
@@ -160,6 +173,23 @@ func value_at(t_ms: float) -> float:
 func is_drop_at(t_ms: float) -> bool:
 	var i := _drops.bsearch(t_ms, false) - 1  # letzter Drop <= t
 	return i >= 0 and t_ms < _drops[i] + _bar_ms * DROP_BARS
+
+
+## x: Einziehen, y: Oeffnen, z: Position der Lichtfront (1 = vorbei).
+## Bildzeit statt Timer: auch bei Pause, Skip und Wiederholung eindeutig.
+func stage_cue(t_ms: float) -> Vector3:
+	var next := _drops.bsearch(t_ms, false)
+	var cue := Vector3(0.0, 0.0, 1.0)
+	if next < _drops.size():
+		var lead := (_drops[next] - t_ms) / _drop_beats[next]
+		cue.x = 1.0 - smoothstep(0.06, 1.75, lead)
+	if next > 0:
+		var age := (t_ms - _drops[next - 1]) / _drop_beats[next - 1]
+		var attack := smoothstep(0.0, 0.25, age)
+		cue.x = maxf(cue.x, 1.0 - attack)
+		cue.y = attack * (1.0 - smoothstep(0.42, 3.8, age))
+		cue.z = minf(1.0, age / 1.75)
+	return cue
 
 
 ## Abschnittsindex (0-basiert); wechselt an Kiai-Start, Break-Ende, alle 32 Takte.

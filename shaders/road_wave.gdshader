@@ -13,6 +13,11 @@ uniform float line_y = 1.0;
 uniform float flight = 0.0;
 uniform vec2 row_uv = vec2(10.21, 1.04);
 uniform vec3 base_color: source_color = vec3(0.15, 0.75, 1.0);
+uniform vec3 shadow_tint : source_color;
+uniform vec4 phrase = vec4(0.0, 0.0, 1.0, 0.0);
+uniform vec2 hits;
+uniform vec2 road_size = vec2(8.4, 49.0);
+uniform float pad_radius = 0.65;
 uniform float bar_phase = 0.0;
 uniform float energy = 1.0;
 uniform float wave_amount = 1.0;
@@ -56,11 +61,18 @@ void fragment() {
 	float seam = abs(fract(lane + 0.5) - 0.5) * lane_width;
 	float inner = 1.0 - smoothstep(0.5 * lane_count - 0.5, 0.5 * lane_count, x / lane_width);
 	float joint = stripe(seam, 0.00115, px) * inner;
-	vec3 color = vec3(0.003, 0.004, 0.011) + tint * 0.009;
-	color += light * (0.010 * smoothstep(0.05, 0.46, seam / lane_width));
+	vec3 shadow = mix(tint, shadow_tint, 0.83 * wave_amount);
+	vec3 color = vec3(0.002, 0.003, 0.008) + shadow * 0.008;
+	float depth = (1.0 - y) * road_size.y;
+	float fresnel = pow(1.0 - abs(dot(VIEW, NORMAL)), 3.0);
+	float glass = smoothstep(0.015, 0.28, seam / lane_width);
+	color += light * glass * (0.006 + 0.014 * fresnel);
+	color += shadow * fresnel * (0.026 + 0.035 * phrase.w) * wave_amount;
+	// Ein schmaler Schliff links und rechts jeder versenkten Fuge.
+	color += light * stripe(abs(seam - 0.0036), 0.0012, px) * inner * 0.023 * near_fade;
 	// Hinter den Pads endet die Fuge vor der Timing-Leiste.
 	float lane_end = 1.0 - smoothstep(0.998, 1.012, y);
-	color += light * joint * lane_end * 0.065;
+	color += light * joint * lane_end * 0.042;
 	color += sky_color * (0.18 * refl_amount * pow(max(1.0 - y, 0.0), 2.2));
 
 	// Licht laeuft im Takt vor allem an den Raendern entlang. Die Mitte
@@ -81,9 +93,27 @@ void fragment() {
 	float lamps = stripe(abs(rail - 0.025), 0.007, px) * segment;
 	float trim = stripe(abs(rail - 0.043), 0.0013, px);
 	color += light * (lamps * (0.20 + 0.68 * wave + 0.55 * beat_flash) + trim * 0.16) * near_fade;
-	// Wandernde Lichtspiegelung der Streben, nur an den Schultern sichtbar.
-	float glint = band(fract(row + 0.5 + rail * 1.32), 0.5, 0.22);
-	color += light * spill * glint * (0.15 + 0.44 * beat_flash) * wave_amount * near_fade;
+	// Die Streben spiegeln sich perspektivisch am Rand. Die Zuordnung zur
+	// Strebenreihe bleibt auch bei anderer Fahrbahnbreite erhalten.
+	float ratio = (rail_x + 2.12 / road_size.x) / max(x, 0.26);
+	float row_ref = row + ((ratio - 1.0) * (depth + CAMERA_POSITION_WORLD.z - 3.0) - 0.40)
+			* row_uv.x / road_size.y;
+	float blur = min(0.45, fwidth(row_ref) + 0.09 + max(-rail, 0.0) * 1.8);
+	float glint = band(fract(row_ref + 0.5), 0.5, blur);
+	float reflection = glint * (0.072 / blur) * smoothstep(0.28, rail_x, x) * smoothstep(0.12, 0.54, y);
+	float front_light = 1.0 - smoothstep(0.0, 0.19, abs(1.0 - y - 1.32 * phrase.z));
+	float hit = UV.x < 0.5 ? hits.x : hits.y;
+	float echo = hit * (1.0 - smoothstep(0.0, 5.2, abs(depth - (1.0 - hit) * 24.0)));
+	float rush = front_light * 0.65 + echo * 0.30;
+	color += (shadow * (0.24 + 0.42 * phrase.w + rush) + light * beat_flash)
+			* reflection * wave_amount * near_fade;
+	color += (tint * spill + light * lamps) * rush * wave_amount * front;
+	// Kontakt der Sockel zur Platte und schmale Spiegelkante darunter.
+	vec2 foot = vec2((fract(lane) - 0.5) * lane_width * road_size.x, depth) / pad_radius;
+	float r = length(foot);
+	float socket = 1.0 - smoothstep(rail_x - 0.028, rail_x, x);
+	color *= 1.0 - 0.82 * socket * (1.0 - smoothstep(0.96, 1.36, r));
+	color += light * band(r, 1.07, 0.09) * socket * (0.037 + 0.033 * beat_flash);
 	// Kurze Lichtmarken zwischen den Pads, keine durchgehende Querlinie.
 	float mark = stripe(seam, 0.0024, px) * inner * stripe(abs(y - 0.992), 0.004, py);
 	color += light * mark * (0.42 + 0.24 * beat_flash * wave_amount);

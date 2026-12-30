@@ -40,6 +40,7 @@ func _initialize() -> void:
 	_test_ramp()
 	_test_break_drop()
 	_test_kiai()
+	_test_stage_cue()
 	_test_empty()
 	print("=== Ergebnis: %d fehlgeschlagen ===" % _failed)
 	quit(1 if _failed > 0 else 0)
@@ -76,6 +77,26 @@ func _test_kiai() -> void:
 	var l := IntensityMap.new()
 	l.build(_map([[0, 140000, 500]]))
 	_check(l.section_index(63000) == 0 and l.section_index(65000) == 1 and l.section_index(129000) == 2, "alle 32 Takte neuer Abschnitt")
+
+
+func _test_stage_cue() -> void:
+	var m := IntensityMap.new()
+	var bm := _map([[0, 10000, 125], [20000, 30000, 125]])
+	for t in [19500.0, 20100.0]:
+		var tp := TimingPoint.new()
+		tp.time = t
+		tp.uninherited = true
+		tp.beat_length = 300.0 if t < 20000 else 600.0
+		bm.timing_points.append(tp)
+	m.build(bm)
+	var rest := Vector3(0, 0, 1)
+	_check(m.stage_cue(19000) == rest and m.stage_cue(19800).x > 0.5, "Aufbau vor Break-Ende")
+	_check(m.stage_cue(20000) == Vector3(1, 0, 0), "Licht ab dem ersten Frame des Drops")
+	_check(m.stage_cue(20120).y > 0.99 and is_equal_approx(m.stage_cue(20262.5).z, 0.5),
+			"Tempo des Einsatzes bleibt stabil")
+	_check(m.stage_cue(21300) == rest and m.stage_cue(20000).z == 0, "Ausklang und Seek")
+	m.build(null)
+	_check(m.stage_cue(20000) == rest, "Ohne Map ruhige Buehne")
 
 
 func _test_empty() -> void:

@@ -15,8 +15,7 @@ const RAIL_X_BASE: Array[float] = [-2.55, -0.85, 0.85, 2.55]
 ## Strecken-Rand (Kanten/Waende) und Strassenbreite bei 100 % Spurbreite.
 const EDGE_X_BASE := 3.6
 const ROAD_W_BASE := 8.4
-const WAVE_W_BASE := 8.6
-# Receptor: gleiche Quad-Groesse wie die Note (dq.size), knapp unter ihr.
+# Receptor und Notenkopf haben denselben Durchmesser.
 const NOTE_SIZE := 1.12
 const PAD_SIZE := NOTE_SIZE
 const PAD_Y := 0.30
@@ -74,6 +73,7 @@ var _flow := 1.0
 var _glow_shader: Shader
 var _ring_shader: Shader
 var _note_shader: Shader
+var _note_mesh: CylinderMesh
 var _sparks: HitSparks
 # Skill-Belohnung (Lichtstroeme/Plasma/Aura ab Combo 50 bei >= 95 % Acc).
 var _skill_fx: SkillFx
@@ -134,10 +134,7 @@ var _groove_vt := 0.0
 var _vt := 0.0
 var _music_energy := 0.0
 var _density2 := 0.0
-var _groove_kiai_seen := false
-var _kiai_sweep_pending := false
-## Kiai-Licht-Sweeps: {node, mat, t0, dur, peak}
-var _kiai_sweeps: Array = []
+var _intensity_map := IntensityMap.new()
 # TREFFER AUF DEM BEAT: Pad-Puls (300/MAX) in Snap-/Spurfarbe, MAX-Ring-Expand,
 # Miss-Abdunkeln — je Spur, klingt in ~180-250 ms ab.
 var _pad_groove: Array[float] = []
@@ -980,7 +977,16 @@ func _build_world() -> void:
 		_fire_mats.append(fmat)
 		_world.add_child(fmesh)
 
-	# Der Sockel endet unter dem flachen Ring. Noten und Trefferebene bleiben gleich.
+	# Ein gemeinsamer, flacher Glaskoerper. Die Oberseite bleibt genau auf
+	# der bisherigen Notenebene, die Fase liegt ausschliesslich darunter.
+	if not _2d:
+		_note_mesh = CylinderMesh.new()
+		_note_mesh.radial_segments = 48
+		_note_mesh.rings = 0
+		_note_mesh.top_radius = NOTE_SIZE * 0.5
+		_note_mesh.bottom_radius = NOTE_SIZE * 0.46
+		_note_mesh.height = 0.105
+		_note_mesh.cap_bottom = false
 	var socket := CylinderMesh.new()
 	socket.radial_segments = 64
 	socket.top_radius = 0.615 * _note_k
@@ -990,7 +996,7 @@ func _build_world() -> void:
 	_release_pulse.resize(RAIL_X.size())
 	var lane_colors: Array[Color] = []
 	for i in RAIL_X.size():
-		# Receptor = exakt die Notenform: gleiches Quad (PAD_SIZE), gleicher
+		# Receptor = exakt die Notenform: gleicher Durchmesser (PAD_SIZE), gleicher
 		# Shader (note_disc, mit dunkler Tastenmitte), knapp unter der
 		# Notenhoehe -> gleicher Durchmesser und gleiche Strichstaerke wie
 		# eine ankommende Note an der Linie.
@@ -1150,6 +1156,8 @@ func _build_horizon() -> void:
 	_road_mat.set_shader_parameter("lane_width", gap / rq.size.x)
 	_road_mat.set_shader_parameter("rail_x", EDGE_X_BASE / ROAD_W_BASE)
 	_road_mat.set_shader_parameter("line_y", (Z_LINE - Z_FAR) / rq.size.y)
+	_road_mat.set_shader_parameter(&"road_size", Vector2(rq.size.x, Z_LINE - Z_FAR))
+	_road_mat.set_shader_parameter(&"pad_radius", 0.655 * _note_k)
 	_road_mat.set_shader_parameter("base_color", _theme_col)
 	road.material_override = _road_mat
 	_world.add_child(road)
@@ -1670,18 +1678,17 @@ func _on_note_spawned(index: int) -> void:
 		_notes[index] = { "root": root, "glow": dummy, "rim": dummy, "beam": null,
 			"on_beat": false, "col": col }
 		return
-	# 2D-KONSISTENZ: Die Note ist ein FLACHER Kreis wie das Pad — sie gleitet
-	# als Hit-Circle heran und landet exakt AUF dem Pad-Ring (kein 3D-Ball).
-	# Kern + Rim in EINEM Quad (note_disc.gdshader): beat/approach pro Frame.
 	var disc := MeshInstance3D.new()
-	var dq := QuadMesh.new()
-	dq.size = Vector2(NOTE_SIZE, NOTE_SIZE)
-	disc.mesh = dq
+	disc.mesh = _note_mesh
+	disc.position.y = -0.5 * _note_mesh.height
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var rim := ShaderMaterial.new()
 	rim.shader = _note_shader
 	rim.set_shader_parameter("beveled", true)
+	rim.set_shader_parameter("disc_size", Vector2(NOTE_SIZE, _note_mesh.height))
+	rim.set_shader_parameter("min_facing", 0.26)
 	rim.set_shader_parameter("base_color", col)
-	# Gleicher Ring wie das Receptor-Pad (Quad, Shader, Kontur), nur in
+	# Gleicher Ring wie das Receptor-Pad (Shader, Kontur), nur in
 	# Notenfarbe und mit zart getoentem Kern -> landet deckungsgleich aufs Pad.
 	# Gilt auch fuer Hold-Koepfe (in Hold-Farbe).
 	rim.set_shader_parameter("rim_color", col * 1.15)
@@ -1689,7 +1696,6 @@ func _on_note_spawned(index: int) -> void:
 	rim.set_shader_parameter("halo_strength", 0.7)
 	rim.set_shader_parameter("rim_boost", 0.3)
 	disc.material_override = rim
-	disc.rotation_degrees = Vector3(-90, 0, 0)
 	root.add_child(disc)
 	if has_snap and obj.is_hold:
 		var inner := MeshInstance3D.new()
@@ -1734,37 +1740,21 @@ func _on_note_spawned(index: int) -> void:
 		beam.set_span(root.position.z, _note_z(obj.end_time(), _time_ms()),
 				RAIL_X[obj.column], ROAD_Y + 0.28)
 
-	# Landelicht: weicher Reflexions-Spot unter der Drohne auf der Road —
-	# verbindet Note und Spur optisch (Tiefenanker).
-	var spot := MeshInstance3D.new()
-	var sq2 := QuadMesh.new()
-	sq2.size = Vector2(1.1, 0.8)
-	spot.mesh = sq2
-	var sm2 := ShaderMaterial.new()
-	sm2.shader = _glow_shader
-	sm2.render_priority = -2
-	sm2.set_shader_parameter("base_color", col)
-	sm2.set_shader_parameter("intensity", 0.06 if clean else 0.10)
-	spot.material_override = sm2
-	spot.rotation_degrees = Vector3(-90, 0, 0)
-	spot.position = Vector3(0, -0.30, 0)
-	root.add_child(spot)
-
-	# Nur kurze Noten brauchen eine Spur. Beim Hold bildet der Strahl selbst den Schweif.
-	if not obj.is_hold and not clean:
-		var trail := MeshInstance3D.new()
-		var trail_q := QuadMesh.new()
-		trail_q.size = Vector2(0.44, 1.5)
-		trail.mesh = trail_q
-		var trail_m := ShaderMaterial.new()
-		trail_m.shader = _glow_shader
-		trail_m.render_priority = -2
-		trail_m.set_shader_parameter("base_color", col)
-		trail_m.set_shader_parameter("intensity", 0.19 * _fx_level())
-		trail.material_override = trail_m
-		trail.rotation_degrees = Vector3(-90, 0, 0)
-		trail.position = Vector3(0, -0.05, -0.92)
-		root.add_child(trail)
+	# Eine Spiegelung auf der Fahrbahn ersetzt Leuchtfleck und Schweif.
+	if not clean:
+		var spot := MeshInstance3D.new()
+		var sq := QuadMesh.new()
+		sq.size = Vector2(1.46, 2.4)
+		spot.mesh = sq
+		var reflection := ShaderMaterial.new()
+		reflection.shader = preload("res://shaders/note_reflection.gdshader")
+		reflection.render_priority = -3
+		reflection.set_shader_parameter(&"tint", col)
+		reflection.set_shader_parameter(&"amount", _fx_level())
+		spot.material_override = reflection
+		spot.rotation_degrees = Vector3(-90, 0, 0)
+		spot.position.y = -0.31 / _note_k
+		root.add_child(spot)
 
 	_notes[index] = { "root": root, "glow": gm, "rim": rim, "beam": beam,
 		"on_beat": _is_on_beat(obj.time), "col": col }
@@ -2360,14 +2350,10 @@ func _process(delta: float) -> void:
 	# leise Parts bleiben ruhig, der Drop knallt.
 	var beat_s := 60.0 / _clock.bpm if _clock.bpm > 1.0 else 0.5
 	var full_raw := SyncClock.band_energy(30.0, 8000.0)
-	var e_raw := clampf((bass_raw * 0.6 + full_raw * 0.4 - 0.35) / 0.5, 0.0, 1.0)
+	var e_raw := clampf((bass_raw * 0.6 + full_raw * 0.4 - 0.39) / 0.54, 0.0, 1.0)
 	_music_energy = lerpf(_music_energy, e_raw, 1.0 - exp(-delta / beat_s))
 
 	# BEAT-KANTE: alles hier feuert EXAKT auf dem Schlag.
-	# Kiai-Eintritt merken: der Licht-Sweep startet genau auf dem naechsten Schlag.
-	if _clock.kiai and not _groove_kiai_seen:
-		_kiai_sweep_pending = true
-	_groove_kiai_seen = _clock.kiai
 	if _clock.is_beat_edge:
 		_on_beat_edge(_clock.beat_index, _clock.is_downbeat_edge)
 	_update_groove(vt)
@@ -2483,7 +2469,7 @@ func _process(delta: float) -> void:
 	_warp_level = move_toward(_warp_level, 0.0, delta * 0.7)
 	_update_world_beat(fx)
 	_wings.advance(delta, _clock, sub_raw, bass_raw, treble_raw, _music_energy,
-			_world_pulse, clampf(_groove_down, 0.0, 1.0), fx)
+			_world_pulse, clampf(_groove_down, 0.0, 1.0), fx, _intensity_map.stage_cue(vt))
 
 	# REISE IM TAKT: Grundtempo folgt BPM (live aus BeatClock) und
 	# Musikenergie; jeder Schlag stoesst nach vorn (_surge), das
@@ -2738,11 +2724,6 @@ func _on_beat_edge(beat_idx: int, downbeat: bool) -> void:
 	# GROOVE: Hoehe des Licht-Schlags fuer diesen Beat (Decay in _update_groove).
 	_groove_peak = _groove_strength(downbeat)
 	_groove_is_down = downbeat
-	if _kiai_sweep_pending:
-		_kiai_sweep_pending = false
-		_spawn_kiai_sweep()
-	# Sub-Thump auf dem Taktanfang (hoerbar UND fuehlbar, uebertoent die Musik
-	# nicht); die Huellkurve kommt aus BeatClock.
 	# BOSSKAMPF: ferne Wolken-Blitze auf den Kiai-Downbeats (Komfort: schwaecher).
 	if downbeat and (_world_theme == WorldTheme.BOSS or _world_theme == WorldTheme.STORM) 			and _kiai_mix > 0.5 and _fx_level() > 0.0:
 		var lmax := 0.5 if _world_theme == WorldTheme.STORM else 1.0
@@ -2767,7 +2748,7 @@ func _on_beat_edge(beat_idx: int, downbeat: bool) -> void:
 ## Hoehe des Takt-Schlags: Grundwert * Musikenergie (+ Notendichte),
 ## Downbeat staerker, Kiai x1.6, Effekt-Stufe (Dezent ~50 %).
 func _groove_strength(downbeat: bool) -> float:
-	var s := lerpf(0.4, 1.0, _music_energy) + _density2 * 0.3
+	var s := lerpf(0.10, 0.96, _music_energy) + _density2 * 0.18
 	var offbeat := GROOVE_BEAT * (1.0 - 0.55 * smoothstep(180.0, 320.0, _clock.bpm))
 	return s * (GROOVE_DOWN if downbeat else offbeat) \
 			* lerpf(1.0, GROOVE_KIAI, _kiai_mix) * _fx_level()
@@ -2796,7 +2777,6 @@ func _update_groove(vt: float) -> void:
 		sm.set_shader_parameter(&"beat_flash", flash * dim)
 		sm.set_shader_parameter(&"downbeat", down * dim)
 		sm.set_shader_parameter(&"music_energy", me)
-	_update_kiai_sweeps(vt)
 
 
 ## Naechste Beat-Zeit >= time_ms auf dem Raster der Map.
@@ -2809,50 +2789,6 @@ func _beat_ceil(time_ms: float) -> float:
 		return time_ms
 	var bl: float = tp.beat_length
 	return tp.time + ceilf((time_ms - tp.time) / bl - 0.001) * bl
-
-
-## KIAI-Eintritt: ein weicher Licht-Sweep rollt auf dem Beat von hinten nach
-## vorne ueber die Strecke (flach auf der Bahn, unter den Noten) und erreicht
-## die Linie genau auf einem spaeteren Schlag.
-func _spawn_kiai_sweep() -> void:
-	var fx := _fx_level()
-	if fx <= 0.0 or _glow_shader == null or _2d:
-		return
-	var sw := MeshInstance3D.new()
-	var q := QuadMesh.new()
-	q.size = Vector2(WAVE_W_BASE * _lane_k, 3.4)
-	sw.mesh = q
-	var m := ShaderMaterial.new()
-	m.shader = _glow_shader
-	m.set_shader_parameter("base_color", _theme_col.lerp(Color(1, 1, 1), 0.35))
-	m.set_shader_parameter("intensity", 0.0)
-	sw.material_override = m
-	sw.rotation_degrees = Vector3(-90, 0, 0)
-	sw.position = Vector3(0, ROAD_Y + 0.02, Z_FAR)
-	_world.add_child(sw)
-	var bl := 60000.0 / _clock.bpm if _clock.bpm > 1.0 else 500.0
-	var dur := maxf(1.0, roundf(800.0 / bl)) * bl
-	_kiai_sweeps.append({"node": sw, "mat": m, "t0": _vt, "dur": dur,
-			"peak": 0.34 * fx})
-
-
-func _update_kiai_sweeps(vt: float) -> void:
-	var i := _kiai_sweeps.size() - 1
-	while i >= 0:
-		var w: Dictionary = _kiai_sweeps[i]
-		var node: MeshInstance3D = w.node
-		var prog := (vt - float(w.t0)) / float(w.dur)
-		if prog >= 1.0 or prog < -0.05 or not is_instance_valid(node):
-			if is_instance_valid(node):
-				node.queue_free()
-			_kiai_sweeps.remove_at(i)
-		else:
-			var pr := clampf(prog, 0.0, 1.0)
-			# Leicht beschleunigend (Perspektive): hinten langsam, vorne zuegig.
-			node.position.z = lerpf(Z_FAR, Z_LINE, pr * pr * 0.35 + pr * 0.65)
-			var a := smoothstep(0.0, 0.12, pr) * (1.0 - smoothstep(0.8, 1.0, pr))
-			(w.mat as ShaderMaterial).set_shader_parameter("intensity", float(w.peak) * a)
-		i -= 1
 
 
 ## DROP-Warp beim Kiai-Start: Sterne springen kurz auf Warp-Tempo —
@@ -3040,7 +2976,7 @@ func _build_galaxy_chapters() -> void:
 	if reds.is_empty():
 		return
 	_bpm_factor = clampf((60000.0 / reds[0].beat_length) / 140.0, 0.7, 1.5)
-	var im := IntensityMap.new()
+	var im := _intensity_map
 	im.build(_beatmap)
 	# Downbeats der Map ablaufen: Abschnittswechsel -> Kapitelstart.
 	var starts: Array = [0.0]

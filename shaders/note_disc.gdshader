@@ -1,7 +1,7 @@
 shader_type spatial;
 render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
 
-// Note als flacher 2D-Kreis auf einem Quad (UV-zentriert), auf LESBARKEIT
+// Note als Kreis auf einem Quad oder einem flachen Zylinder, auf LESBARKEIT
 // bei hoher Scroll-Geschwindigkeit ausgelegt:
 //  - voll deckender, heller Kern (kaum Verlauf, Mitte nie dunkel)
 //  - dicker, voll deckender Rim-Ring mit klarer AA-Kante (fwidth)
@@ -32,6 +32,10 @@ uniform float approach: hint_range(0.0, 1.0) = 0.0;
 uniform bool beveled = false;
 uniform bool receptor = false;
 uniform bool latched = false;
+// Durchmesser und Staerke der 3D-Note. Quads und Pads bleiben unveraendert.
+uniform vec2 disc_size = vec2(0.0);
+varying vec3 disc;
+varying flat float wall;
 
 const float R_CORE = 0.70;   // Kern bis hier, danach Ring
 const float R_RING = 0.93;   // Aussenkante Ring
@@ -42,8 +46,15 @@ vec3 rotate_axis(vec3 v, vec3 k, float a) {
 }
 
 void vertex() {
-	vec3 center = MODEL_MATRIX[3].xyz;
-	vec3 n = normalize((MODEL_MATRIX * vec4(0.0, 0.0, 1.0, 0.0)).xyz);
+	disc = vec3(UV * 2.0 - 1.0, 0.0);
+	wall = 0.0;
+	if (disc_size.x > 0.0) {
+		disc = vec3(VERTEX.xz * (2.0 / disc_size.x), VERTEX.y / disc_size.y + 0.5);
+		wall = 1.0 - step(0.5, NORMAL.y);
+	}
+	vec3 pivot = vec3(0.0, disc_size.y * 0.5, 0.0);
+	vec3 center = (MODEL_MATRIX * vec4(pivot, 1.0)).xyz;
+	vec3 n = normalize(disc_size.x > 0.0 ? MODEL_MATRIX[1].xyz : MODEL_MATRIX[2].xyz);
 	vec3 v = normalize(CAMERA_POSITION_WORLD - center);
 	float g = dot(n, v);
 	if (g < 0.0) {
@@ -61,7 +72,7 @@ void vertex() {
 }
 
 void fragment() {
-	vec2 p = UV * 2.0 - 1.0;
+	vec2 p = disc.xy;
 	float d = length(p);
 	// Pixelbreite im Radialraum: Kante genau ~1 px weich, auch ganz in der Ferne.
 	float aa = max(fwidth(d), 0.001);
@@ -110,10 +121,12 @@ void fragment() {
 			}
 		} else {
 			// Getoentes Glas mit schmalem Reflex, klare Silhouette in der Ferne.
-			float sheen = 1.0 - smoothstep(0.0, 0.16, abs(p.y + 0.40 - 0.18 * p.x));
-			core *= 1.0 + detail * (0.36 * top - 0.22);
-			core += detail * (0.11 * sheen + 0.06 * glint);
-			fill = mix(0.68, 0.48, detail);
+			float sheen = 1.0 - smoothstep(0.02, 0.24, abs(p.y + 0.36 - 0.19 * p.x + 0.22 * p.x * p.x));
+			float lens = smoothstep(0.34, 0.69, d) * (1.0 - top);
+			core *= 1.0 + detail * (0.65 * top - 0.56 + 0.62 * lens);
+			core += detail * (0.21 * sheen + 0.075 * lens);
+			fill = mix(0.79, 0.66, detail);
+			rim += vec3(0.36) * face * detail * pow(abs(dot(p, vec2(0.88, 0.47))) / 0.94, 12.0);
 		}
 	}
 	float ea = edge_a * max(fill, 0.4);
@@ -124,4 +137,14 @@ void fragment() {
 	pc *= 1.0 + 0.02 * clamp(beat, 0.0, 1.0);
 	ALBEDO = pc / max(a, 0.001);
 	ALPHA = clamp(a, 0.0, 1.0) * master_alpha;
+	if (wall > 0.5) {
+		// Nur die zum Spieler gerichtete Flanke, kein Durchscheinen hinten.
+		float h = disc.z;
+		float spec = pow(abs(dot(p, vec2(0.78, 0.625))), 12.0);
+		float bevel = smoothstep(0.66, 0.96, h);
+		float band = 1.0 - smoothstep(0.03, 0.19, abs(h - 0.28));
+		ALBEDO = base_color.rgb * (0.058 + 0.31 * bevel + 0.37 * band)
+				+ mix(base_color.rgb, vec3(1.0), 0.60) * spec * (0.18 + 0.61 * bevel);
+		ALPHA = FRONT_FACING && !latched ? master_alpha : 0.0;
+	}
 }
