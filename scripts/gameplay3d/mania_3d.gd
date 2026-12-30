@@ -187,17 +187,8 @@ var _fire_level := 0.0
 var _fire_heat := 0.0
 # HYPERSPACE-Drop: 1.0 beim Kiai-Start, zieht die Sterne zu Lichtfaeden.
 var _warp_level := 0.0
-# BEAT-REISE + WELT-PULS: eine gemeinsame Beat-Huellkurve fuer die ganze
-# Umgebung. _surge = Vorwaerts-Schub (Saegezahn: Stoss genau auf dem Schlag,
-# gleitet bis zum naechsten aus, Downbeat x1.6); _world_pulse = Helligkeit
-# (+12..20 %, Attack sofort, Decay ~180 ms). Beides aus BeatClock (visuelle
-# Zeit), * Musikenergie, Kiai x1.5, * _fx_level().
-const SURGE_DOWN := 1.6
-const SURGE_KIAI := 1.5
-const WORLD_PULSE_DECAY_MS := 62.0  ## exp(-180/62) ~ 5 %
+# Alle Welten folgen demselben Akzent wie die Fahrbahn.
 const STAR_COUNT := 260
-var _edge_peak := 0.0
-var _edge_down := false
 var _surge := 0.0
 var _world_pulse := 0.0
 var _star_rot: Array[Basis] = []
@@ -2854,7 +2845,7 @@ func _process_tail(t: float, delta: float) -> void:
 ## Gemeinsame Beat-Huellkurven der Umgebung aus der BeatClock-Phase
 ## (visuelle Zeit, framerate-unabhaengig, Attack exakt auf dem Schlag):
 ## _surge = Vorwaerts-Stoss, Saegezahn (1 - Phase)^3 ueber den ganzen Beat;
-## _world_pulse = Helligkeit, Decay ~180 ms. Effekte=Aus -> beides 0.
+## _world_pulse = Helligkeit mit tempoabhaengigem Ausklang.
 func _update_world_beat(fx: float) -> void:
 	if fx <= 0.0 or _clock.bpm <= 1.0:
 		_surge = 0.0
@@ -2863,11 +2854,14 @@ func _update_world_beat(fx: float) -> void:
 		return
 	var ph := clampf(_clock.beat_phase, 0.0, 1.0)
 	var bl := 60000.0 / _clock.bpm
-	var peak := _edge_peak * (SURGE_DOWN if _edge_down else 1.0)
-	# Mittelwert von (1-ph)^3 = 0.25 -> Grundtempo bleibt im Mittel erhalten:
-	# Schub 0.35 .. ~3x direkt auf dem Schlag.
-	_surge = (peak * 2.6 * pow(1.0 - ph, 3.0) - 0.65) * fx
-	_world_pulse = peak * (1.15 if _edge_down else 1.0) * exp(-ph * bl / WORLD_PULSE_DECAY_MS) * fx
+	# Die Sterne beschleunigen kurz, ohne dass sich ihr mittleres Tempo
+	# mit der Staerke des Schlags aendert. Mittelwert von (1-ph)^3 = 1/4.
+	var peak := minf(_groove_peak, fx)
+	_surge = peak * (pow(1.0 - ph, 3.0) - 0.25) * (1.15 if _comfort else 2.0)
+	# Der Himmel klingt laenger nach als die Leisten. Bei schnellen Maps
+	# bleibt vor dem naechsten Schlag Zeit fuer eine ruhige Phase.
+	var decay_ms := clampf(bl * 0.19, 40.0, 105.0)
+	_world_pulse = peak * exp(-ph * bl / decay_ms)
 	_apply_world_pulse()
 
 
@@ -2887,9 +2881,6 @@ func _apply_world_pulse() -> void:
 
 ## Beat-Kante der Map fuer Streckenraender, Glut und Himmel.
 func _on_beat_edge(beat_idx: int, downbeat: bool) -> void:
-	# BEAT-REISE/WELT-PULS: Hoehe dieses Schlags (Huellkurven in _update_world_beat).
-	_edge_down = downbeat
-	_edge_peak = lerpf(0.55, 1.0, _music_energy) * lerpf(1.0, SURGE_KIAI, _kiai_mix)
 	# GROOVE: Hoehe des Licht-Schlags fuer diesen Beat (Decay in _update_groove).
 	_groove_peak = _groove_strength(downbeat)
 	_groove_is_down = downbeat
@@ -5203,7 +5194,6 @@ func _update_beat_contract(delta: float = 0.016) -> void:
 	var since_start := (_vt - _kiai_t0) / bl if _kiai_t0 >= 0.0 else -1.0
 	var since_end := (_vt - _kiai_t1) / bl if _kiai_t1 >= 0.0 else -1.0
 	var m := _sky_mat
-	m.set_shader_parameter(&"beat_pulse", clampf(_world_pulse, 0.0, 1.0) if on else 0.0)
 	m.set_shader_parameter(&"beat_phase", _clock.beat_phase if on else 0.0)
 	m.set_shader_parameter(&"bar_phase", _clock.bar_phase if on else 0.0)
 	# Glatte Zeitbasis: nie zurueck, Clock-Korrekturen/Kantenversatz werden
@@ -5215,9 +5205,10 @@ func _update_beat_contract(delta: float = 0.016) -> void:
 	elif bs_d > 0.0:
 		_bs_smooth += bs_d * clampf(delta * 20.0, 0.0, 1.0)
 	m.set_shader_parameter(&"beat_step", _bs_smooth if on else 0.0)
-	m.set_shader_parameter(&"downbeat_pulse", WorldTheme.downbeat_pulse(_clock.bar_phase, _meter_at(_vt)) if on else 0.0)
-	m.set_shader_parameter(&"kiai", _ch_kiai_w if on else 0.0)
-	var drop_v := WorldTheme.drop_env(since_start, since_end, _comfort) if on else 0.0
+	var down := WorldTheme.downbeat_pulse(_clock.bar_phase, _meter_at(_vt)) if on else 0.0
+	m.set_shader_parameter(&"downbeat_pulse", down * fx)
+	m.set_shader_parameter(&"kiai", _ch_kiai_w * fx if on else 0.0)
+	var drop_v := WorldTheme.drop_env(since_start, since_end, _comfort) * fx if on else 0.0
 	m.set_shader_parameter(&"drop", drop_v)
 	# Vorwaerts-Fluss (Sturm-Durchflug): Integral ueber beat_step, im Drop
 	# gedeckelt schneller (bis 1.8x), Komfort halb. Glatt: nur der Zuwachs von
@@ -5227,7 +5218,7 @@ func _update_beat_contract(delta: float = 0.016) -> void:
 	if on and dbs > 0.0 and dbs < 2.0:
 		_flow_phase += dbs * (1.0 + 0.8 * drop_v / WorldTheme.DROP_MAX) * (0.5 if _comfort else 1.0)
 	m.set_shader_parameter(&"flow_phase", _flow_phase)
-	m.set_shader_parameter(&"energy", _music_energy if on else 0.0)
+	m.set_shader_parameter(&"energy", _music_energy * fx if on else 0.0)
 	m.set_shader_parameter(&"comfort", 1.0 if _comfort else 0.0)
 
 
@@ -5256,10 +5247,7 @@ func _update_theme_sky(delta: float) -> void:
 	_theme_flow += delta * flow_rate
 	_sky_mat.set_shader_parameter(&"aurora_flow", _theme_flow)
 	if _world_theme == WorldTheme.NEON:
-		# Neon-Gitter: star_phase = Flug in Zellen, beat_pulse = Welle vom
-		# Horizont zum Spieler ueber einen ganzen Schlag (1 -> 0).
+		# Das Gitter nutzt den gemeinsamen Weltpuls und eine eigene Flugstrecke.
 		_theme_grid += delta * 1.2 * _bpm_factor * _flow * (1.0 + _kiai_mix * 0.5)
 		_sky_mat.set_shader_parameter(&"star_phase", _theme_grid)
-		var bp := clampf(_groove, 0.0, 1.0)
-		_sky_mat.set_shader_parameter(&"beat_pulse", bp * (0.7 if _comfort else 1.0))
 		_sky_mat.set_shader_parameter(&"grid_intensity", lerpf(0.42, 0.58, _ch_kiai_w))
