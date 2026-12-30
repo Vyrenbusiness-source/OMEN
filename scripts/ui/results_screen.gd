@@ -1,11 +1,8 @@
 class_name ResultsScreen
 extends Control
 
-## Results-Screen als eigenstaendige Komponente: geblurtes Cover, hochzaehlender
-## Score, Riesen-Rank im Genauigkeits-Ring mit Glanz-Sweep + weichem Glow,
-## Urteils-Karten mit Anteil-Balken, Stats, Hit-Error-Histogramm, Badges und
-## Buttons mit Keycaps. Panel und Rang bilden eine geschlossene, zentrierte
-## Gruppe auf gemeinsamer Achse (kein Loch in der Mitte).
+## Ergebnisbild mit gemeinsamem Raster fuer Song, Statistik, Rang und Aktionen.
+## Score, Genauigkeit und Ring laufen beim Einblenden synchron hoch.
 ## Aufruf: show_results(data) — Keys: is_fail, s (ManiaCore.stats()), pp,
 ## unranked, new_best, title, artist, version, cover_path, offsets (ms),
 ## player, date. Optional: cover (Texture2D), allow_retry, can_replay,
@@ -33,31 +30,15 @@ const QUALITY_COLOR := [
 const GRADE_COLOR := UiTheme.GRADE_COLORS
 const FAIL_COLOR := UiTheme.BAD
 ## Mikro-Labels: hell genug fuer Kontrast auf Glas (nicht unter 12 px nutzen).
-const CAPTION := Color(0.68, 0.655, 0.615)
-const MUTED := Color(0.50, 0.48, 0.45)
-const SCORE_COUNT_TIME := 0.9
-const STAGGER := 0.07
+const CAPTION := Color(0.74, 0.715, 0.675)
+const MUTED := Color(0.61, 0.59, 0.55)
+const SCORE_COUNT_TIME := 0.62
+const STAGGER := 0.028
 const HIST_BINS := 41
-const PANEL_W := 700.0
-const RANK_COL_W := 380.0
-const RING := 330.0
-const GROUP_GAP := 48
-
-const SWEEP_SHADER := """
-shader_type canvas_item;
-uniform float sweep = -1.0;
-uniform vec2 box = vec2(400.0, 400.0);
-uniform float strength = 0.55;
-varying vec2 lp;
-void vertex() {
-	lp = VERTEX;
-}
-void fragment() {
-	float x = (lp.x + lp.y * 0.35) / (box.x + box.y * 0.35);
-	float band = 1.0 - smoothstep(0.0, 0.06, abs(x - sweep));
-	COLOR.rgb = mix(COLOR.rgb, vec3(1.0), band * strength * COLOR.a * COLOR.a);
-}
-"""
+const PANEL_W := 756.0
+const RANK_COL_W := 352.0
+const RING := 282.0
+const GROUP_GAP := 20
 
 var _data: Dictionary = {}
 var _stats: Dictionary = {}
@@ -71,8 +52,6 @@ var _hist_ctrl: Control
 var _score_lbl: Label
 var _acc_lbl: Label
 var _rank_lbl: Label
-var _rank_glow: TextureRect
-var _rank_mat: ShaderMaterial
 var _rank_color := Color.WHITE
 var _ring_ctrl: Control
 var _ring_t := 0.0
@@ -385,15 +364,6 @@ func _build_background() -> void:
 	base.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	base.color = UiTheme.BG
 	add_child(base)
-	# Ruhiger Graphit-Verlauf: Mitte minimal heller, Raender dunkler. Das Cover
-	# steht scharf im Kopf und hinter dem Rang, nicht als Fleck im Grund.
-	var vig := TextureRect.new()
-	vig.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	vig.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	vig.stretch_mode = TextureRect.STRETCH_SCALE
-	vig.texture = _radial_tex(Color(1, 1, 1, 0.03), Color(0, 0, 0, 0.34), 0.25)
-	vig.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(vig)
 
 
 ## Aktive Mods dieses Laufs in fester Reihenfolge (leer ohne Mods).
@@ -433,10 +403,8 @@ func _mode_badge() -> Control:
 	var col: Color = ModeBadge.color(score_mode())
 	var p := PanelContainer.new()
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(col, 0.32)
-	sb.border_color = Color(col, 0.9)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(10)
+	sb.bg_color = Color(col, 0.13)
+	sb.set_corner_radius_all(UiTheme.R_SMALL)
 	sb.content_margin_left = 9
 	sb.content_margin_right = 9
 	p.add_theme_stylebox_override("panel", sb)
@@ -460,10 +428,8 @@ func _mod_badge(text: String) -> Control:
 	var p := PanelContainer.new()
 	var sb := StyleBoxFlat.new()
 	var col: Color = UiTheme.ACCENT2
-	sb.bg_color = Color(col, 0.2)
-	sb.border_color = Color(col, 0.7)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(10)
+	sb.bg_color = Color(col, 0.12)
+	sb.set_corner_radius_all(UiTheme.R_SMALL)
 	sb.content_margin_left = 8
 	sb.content_margin_right = 8
 	sb.content_margin_top = 0
@@ -478,102 +444,70 @@ func _mod_badge(text: String) -> Control:
 
 
 func _build_header() -> void:
-	var strip := ColorRect.new()
-	strip.anchor_right = 1.0
-	strip.offset_bottom = 84
-	strip.color = Color(0, 0, 0, 0.42)
+	var strip := HBoxContainer.new()
+	strip.add_theme_constant_override("separation", 18)
+	strip.alignment = BoxContainer.ALIGNMENT_CENTER
+	if bool(_data.get("lobby", false)):
+		strip.anchor_right = 1.0
+		strip.offset_left = 40
+		strip.offset_right = -40
+	else:
+		var half := (PANEL_W + RANK_COL_W + GROUP_GAP) * 0.5
+		strip.anchor_left = 0.5
+		strip.anchor_right = 0.5
+		strip.offset_left = -half
+		strip.offset_right = half
+	strip.offset_top = 22
+	strip.offset_bottom = 86
 	add_child(strip)
-	var line := TextureRect.new()
-	line.anchor_right = 1.0
-	line.offset_top = 84
-	line.offset_bottom = 85
-	line.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	line.stretch_mode = TextureRect.STRETCH_SCALE
-	var g := Gradient.new()
-	g.set_color(0, Color(UiTheme.ACCENT, 0.0))
-	g.set_color(1, Color(UiTheme.ACCENT2, 0.0))
-	g.add_point(0.3, Color(UiTheme.ACCENT, 0.45))
-	g.add_point(0.7, Color(UiTheme.ACCENT2, 0.35))
-	var gt := GradientTexture2D.new()
-	gt.gradient = g
-	gt.width = 256
-	gt.height = 1
-	line.texture = gt
-	add_child(line)
-
-	var tx := 40.0
 	if _cover_tex != null:
 		var th := TextureRect.new()
-		th.position = Vector2(40, 12)
-		th.size = Vector2(107, 60)
+		th.custom_minimum_size = Vector2(114, 64)
 		th.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		th.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		th.texture = _cover_tex
 		th.clip_contents = true
 		th.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		strip.add_child(th)
-		tx = 163.0
-	var title := Label.new()
-	title.text = "%s — %s" % [str(_data.get("artist", "")), str(_data.get("title", ""))]
-	title.position = Vector2(tx, 12)
-	title.size = Vector2(maxf(size.x - tx - 300.0, 200.0), 32)
+
+	var song := VBoxContainer.new()
+	song.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	song.alignment = BoxContainer.ALIGNMENT_CENTER
+	song.add_theme_constant_override("separation", 4)
+	strip.add_child(song)
+	var artist := str(_data.get("artist", "")).strip_edges()
+	var name_text := str(_data.get("title", "")).strip_edges()
+	var title := _plain(name_text if artist == "" else "%s — %s" % [artist, name_text], 26, UiTheme.TEXT, true)
 	title.clip_text = true
 	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	title.add_theme_font_override("font", UiTheme.heading_font(1))
-	title.add_theme_font_size_override("font_size", 25)
-	title.add_theme_color_override("font_color", UiTheme.TEXT)
-	title.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.5))
-	title.add_theme_constant_override("shadow_offset_y", 2)
-	strip.add_child(title)
-	var sub := Label.new()
-	# Diff-Name; der Modus steht als Abzeichen dahinter (nicht mehr "· 4K").
-	var ver := str(_data.get("version", "")).strip_edges()
-	sub.text = ver
-	sub.position = Vector2(tx + 1.0, 48)
-	sub.add_theme_font_override("font", UiTheme.heading_font(1))
-	sub.add_theme_font_size_override("font_size", 15)
-	sub.add_theme_color_override("font_color", UiTheme.ACCENT.lerp(UiTheme.TEXT, 0.35))
-	strip.add_child(sub)
-	# Modus-Abzeichen + Mod-Badges (SV mit Stufe, NF) hinter der Schwierigkeit.
-	var mod_row := HBoxContainer.new()
-	mod_row.position = Vector2(41 + 8, 46)
-	mod_row.add_theme_constant_override("separation", 6)
-	strip.add_child(mod_row)
-	mod_row.add_child(_mode_badge())
+	song.add_child(title)
+
+	var mods := HBoxContainer.new()
+	mods.add_theme_constant_override("separation", 8)
+	song.add_child(mods)
+	mods.add_child(_mode_badge())
 	for m in mod_badge_texts():
-		mod_row.add_child(_mod_badge(m))
-	mod_row.position.x = sub.position.x + sub.get_theme_font("font").get_string_size(
-		sub.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x + 12
+		mods.add_child(_mod_badge(m))
+	var sub := _plain(str(_data.get("version", "")).strip_edges(), 15, CAPTION)
+	sub.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sub.clip_text = true
+	sub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	mods.add_child(sub)
 
 	var who := VBoxContainer.new()
-	who.anchor_left = 1.0
-	who.anchor_right = 1.0
-	who.offset_left = -440
-	who.offset_right = -40
-	who.offset_top = 14
-	who.add_theme_constant_override("separation", 3)
+	who.alignment = BoxContainer.ALIGNMENT_CENTER
+	who.add_theme_constant_override("separation", 4)
 	strip.add_child(who)
 	var p := HBoxContainer.new()
 	p.alignment = BoxContainer.ALIGNMENT_END
 	p.add_theme_constant_override("separation", 6)
 	who.add_child(p)
-	var pl := Label.new()
-	pl.text = "gespielt von"
-	pl.add_theme_font_size_override("font_size", 15)
-	pl.add_theme_color_override("font_color", CAPTION)
-	p.add_child(pl)
-	var pn := Label.new()
-	pn.text = str(_data.get("player", "–"))
-	pn.add_theme_font_override("font", UiTheme.heading_font(1))
-	pn.add_theme_font_size_override("font_size", 17)
-	pn.add_theme_color_override("font_color", UiTheme.TEXT)
+	p.add_child(_plain(tr("gespielt von"), 14, CAPTION))
+	var pn := _plain(str(_data.get("player", "–")), 17, UiTheme.TEXT, true)
 	p.add_child(pn)
-	var d := Label.new()
-	d.text = fmt_date(str(_data.get("date", "")))
-	d.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	d.add_theme_font_size_override("font_size", 14)
-	d.add_theme_color_override("font_color", CAPTION)
-	who.add_child(d)
+	var date := _plain(fmt_date(str(_data.get("date", ""))), 14, CAPTION)
+	date.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	who.add_child(date)
 	_reveal.append(strip)
 
 
@@ -599,7 +533,7 @@ func _build_group() -> VBoxContainer:
 	row.add_child(group)
 	_main_row = HBoxContainer.new()
 	_main_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_main_row.add_theme_constant_override("separation", GROUP_GAP)
+	_main_row.add_theme_constant_override("separation", 48 if bool(_data.get("lobby", false)) else GROUP_GAP)
 	_main_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	group.add_child(_main_row)
 	return group
@@ -615,10 +549,10 @@ func _build_left_panel(parent: Control) -> void:
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(PANEL_W, 0)
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var psb := UiTheme.glass_box(18, 0.72)
-	psb.set_content_margin_all(22)
-	psb.content_margin_top = 18
-	psb.content_margin_bottom = 18
+	var psb := UiTheme.solid_box(UiTheme.SURFACE)
+	psb.set_content_margin_all(26)
+	psb.content_margin_top = 20
+	psb.content_margin_bottom = 20
 	panel.add_theme_stylebox_override("panel", psb)
 	parent.add_child(panel)
 	_left_panel = panel
@@ -658,24 +592,27 @@ func _build_left_panel(parent: Control) -> void:
 			top.add_child(_tab_button(tab_titles[i], i + 1))
 	_reveal.append(top)
 	var srow := HBoxContainer.new()
-	srow.add_theme_constant_override("separation", 22)
+	srow.add_theme_constant_override("separation", 16)
 	vb.add_child(srow)
 	_score_lbl = Label.new()
 	_score_lbl.name = "Score"
 	_score_lbl.text = "0"
-	_score_lbl.add_theme_font_override("font", UiTheme.heading_font(3))
+	_score_lbl.add_theme_font_override("font", UiTheme.heading_font(0))
 	_score_lbl.add_theme_font_size_override("font_size", 54)
 	_score_lbl.add_theme_color_override("font_color", UiTheme.TEXT)
 	_score_lbl.add_theme_constant_override("line_spacing", -6)
 	var deltas := hero_deltas()
 	var score_box := VBoxContainer.new()
-	score_box.add_theme_constant_override("separation", 0)
+	score_box.add_theme_constant_override("separation", -5)
 	score_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	score_box.size_flags_stretch_ratio = 1.65
+	score_box.size_flags_vertical = Control.SIZE_SHRINK_END
 	score_box.add_child(_score_lbl)
 	srow.add_child(score_box)
 	var acc: float = float(_stats.get("accuracy", 0.0))
 	var acc_v := _hero_stat("GENAUIGKEIT", fmt_pct(acc), UiTheme.TEXT)
 	_acc_lbl = acc_v.get_meta("value")
+	_acc_lbl.add_theme_font_size_override("font_size", 34)
 	srow.add_child(acc_v)
 	var combo_v := _hero_stat(str(_data.get("combo_caption", tr("MAX. KOMBO"))),
 		"%s×" % fmt_int(int(_stats.get("max_combo", 0))), UiTheme.TEXT)
@@ -701,14 +638,16 @@ func _build_left_panel(parent: Control) -> void:
 	# Verteilung, Timing und Graphen aus der Stats-Karte (gleicher Stil wie MP).
 	# Mit judge_log: Seite "Uebersicht" + Seite "Details" (Spur, Abschnitt, Bestwert).
 	var over := VBoxContainer.new()
-	over.add_theme_constant_override("separation", 12)
+	over.add_theme_constant_override("separation", 15 if _camp.is_empty() else 9)
 	over.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	over.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_child(over)
 	_pages.append(over)
 	var card := PlayerStatsCard.new()
-	card._s = 0.86
+	card._s = 0.96 if _camp.is_empty() else 0.86
 	var jd: Control = card._judgements(st)
+	jd.get_child(0).custom_minimum_size.y = 5
+	jd.add_theme_constant_override("separation", 12)
 	var tier_names: Array = _data.get("tier_names", [])
 	if tier_names.size() == 6 and jd.get_child_count() > 1:
 		for i in 6:
@@ -737,6 +676,7 @@ func _build_left_panel(parent: Control) -> void:
 					str(cd[2]) if cd.size() > 2 else "", CAPTION)
 				tm.add_child(cs)
 				tm.move_child(cs, 2 + i)
+		over.add_child(_hline())
 		over.add_child(tm)
 		_reveal.append(tm)
 		var is_fail := bool(_data.get("is_fail", false))
@@ -751,6 +691,14 @@ func _build_left_panel(parent: Control) -> void:
 			_add_fail_marker(gr)
 		if with_details:
 			_add_section_band(gr, jlog)
+	# Die Statistik-Karte teilt sich im Mehrspieler-Modus den Platz mit
+	# einer zweiten Karte. Hier haben auch kleine Hinweise genug Raum.
+	for item in over.find_children("*", "Label", true, false):
+		var label := item as Label
+		if label.get_theme_font_size("font_size") < 13:
+			label.add_theme_font_size_override("font_size", 13)
+			if label.get_theme_color("font_color") == PlayerStatsCard.CAPTION:
+				label.add_theme_color_override("font_color", CAPTION)
 	card.free()
 	if with_details:
 		var det := _build_details(jlog)
@@ -826,6 +774,17 @@ func _add_fail_marker(graphs: Control) -> void:
 		l.add_theme_color_override("font_color", FAIL_COLOR.lerp(CAPTION, 0.35))
 		graphs.get_parent().add_child(l)
 		return
+	# Die Fail-Zeit sitzt neben der Ueberschrift. In der Kurve selbst
+	# wuerde sie bei einem spaeten Fail die Prozentachse verdecken.
+	var title: Label = trace_box.get_child(0)
+	trace_box.remove_child(title)
+	var header := HBoxContainer.new()
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	header.add_child(title)
+	header.add_child(_plain(label_txt, 13, FAIL_COLOR.lerp(UiTheme.TEXT, 0.18), true))
+	trace_box.add_child(header)
+	trace_box.move_child(header, 0)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 0)
 	row.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -849,11 +808,7 @@ func _add_fail_marker(graphs: Control) -> void:
 			rest.draw_line(Vector2(x, h - 1.0), Vector2(minf(x + 5.0, w), h - 1.0), Color(1, 1, 1, 0.14), 1.0)
 			x += 10.0
 		var col := FAIL_COLOR.lerp(CAPTION, 0.25)
-		rest.draw_line(Vector2(1, 0), Vector2(1, h), Color(col, 0.85), 2.0)
-		var font := get_theme_default_font()
-		var fw := font.get_string_size(label_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-		var tx := 8.0 if fw + 8.0 <= w else -fw - 8.0
-		rest.draw_string(font, Vector2(tx, 13), label_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col))
+		rest.draw_line(Vector2(1, 0), Vector2(1, h), Color(col, 0.85), 2.0))
 	row.add_child(rest)
 
 
@@ -869,11 +824,12 @@ func _hero_stat(cap: String, value: String, col: Color) -> VBoxContainer:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 0)
 	v.size_flags_vertical = Control.SIZE_SHRINK_END
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	v.add_child(_caption(cap))
 	var l := Label.new()
 	l.text = value
 	l.add_theme_font_override("font", UiTheme.heading_font(1))
-	l.add_theme_font_size_override("font_size", 26)
+	l.add_theme_font_size_override("font_size", 30)
 	l.add_theme_color_override("font_color", col)
 	v.add_child(l)
 	v.set_meta("value", l)
@@ -928,15 +884,16 @@ func _build_rank_area(parent: Control) -> void:
 		art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		art.texture = _cover_tex
-		art.modulate = Color(0.62, 0.61, 0.59)
+		art.modulate = Color(0.72, 0.71, 0.7)
 		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		sleeve.add_child(art)
 		var shade := TextureRect.new()
 		shade.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		shade.stretch_mode = TextureRect.STRETCH_SCALE
 		var sg := Gradient.new()
-		sg.set_color(0, Color(UiTheme.BG, 0.50))
-		sg.set_color(1, Color(UiTheme.BG, 0.94))
+		sg.set_color(0, Color(UiTheme.BG, 0.34))
+		sg.set_color(1, Color(UiTheme.BG, 0.58))
+		sg.add_point(0.50, Color(UiTheme.BG, 0.84))
 		var sgt := GradientTexture2D.new()
 		sgt.gradient = sg
 		sgt.fill_from = Vector2(0, 0)
@@ -964,61 +921,30 @@ func _build_rank_area(parent: Control) -> void:
 	_ring_ctrl.draw.connect(_draw_ring)
 	col.add_child(_ring_ctrl)
 
-	# Weicher Glow in Rank-Farbe (statisch, kein Pulsieren).
-	_rank_glow = TextureRect.new()
-	_rank_glow.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_rank_glow.offset_left = -90
-	_rank_glow.offset_top = -90
-	_rank_glow.offset_right = 90
-	_rank_glow.offset_bottom = 90
-	_rank_glow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_rank_glow.stretch_mode = TextureRect.STRETCH_SCALE
-	_rank_glow.texture = null  # kein Farb-Glow hinter dem Rang (ruhiger)
-	_rank_glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_ring_ctrl.add_child(_rank_glow)
-	# Innenflaeche: dunkles Glas, damit der Rang klar vor dem Cover steht.
-	var disc := TextureRect.new()
-	disc.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	disc.offset_left = 26
-	disc.offset_top = 26
-	disc.offset_right = -26
-	disc.offset_bottom = -26
-	disc.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	disc.stretch_mode = TextureRect.STRETCH_SCALE
-	disc.texture = _disc_tex(Color(UiTheme.BG, 0.86 if _cover_tex != null else 0.55))
-	disc.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_ring_ctrl.add_child(disc)
-
 	_rank_lbl = Label.new()
 	_rank_lbl.name = "Grade"
 	_rank_lbl.text = grade
+	_rank_lbl.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	_rank_lbl.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_rank_lbl.offset_top = -14
-	_rank_lbl.offset_bottom = -14
+	_rank_lbl.offset_top = -16
+	_rank_lbl.offset_bottom = -16
 	_rank_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_rank_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_rank_lbl.add_theme_font_override("font", UiTheme.heading_font(0 if grade.length() < 2 else -10))
-	_rank_lbl.add_theme_font_size_override("font_size", 220 if grade.length() < 2 else 168)
+	_rank_lbl.add_theme_font_override("font", UiTheme.grade_font())
+	_rank_lbl.add_theme_font_size_override("font_size", 162 if grade.length() == 1 else 118)
 	_rank_lbl.add_theme_color_override("font_color", rc)
-	# Duenne, farbverwandte Kontur + weicher Schatten statt dicker Kante.
-	_rank_lbl.add_theme_color_override("font_outline_color", Color(rc.lightened(0.3), 0.35))
-	_rank_lbl.add_theme_constant_override("outline_size", 2)
-	_rank_lbl.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.30))
-	_rank_lbl.add_theme_constant_override("shadow_offset_x", 0)
-	_rank_lbl.add_theme_constant_override("shadow_offset_y", 5)
-	_rank_lbl.add_theme_constant_override("shadow_outline_size", 10)
 	_rank_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var sh := Shader.new()
-	sh.code = SWEEP_SHADER
-	_rank_mat = ShaderMaterial.new()
-	_rank_mat.shader = sh
-	_rank_lbl.material = _rank_mat
 	_ring_ctrl.add_child(_rank_lbl)
 
 	var tag := Label.new()
 	tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	tag.add_theme_font_override("font", UiTheme.heading_font(7))
-	tag.add_theme_font_size_override("font_size", 24)
+	tag.add_theme_font_override("font", UiTheme.heading_font(3))
+	tag.add_theme_font_size_override("font_size", 17)
+	tag.anchor_right = 1.0
+	tag.anchor_top = 0.5
+	tag.anchor_bottom = 0.5
+	tag.offset_top = RING * 0.22
+	tag.offset_bottom = RING * 0.32
 	if is_fail:
 		tag.text = "NICHT GESCHAFFT"
 		tag.add_theme_color_override("font_color", FAIL_COLOR)
@@ -1027,13 +953,13 @@ func _build_rank_area(parent: Control) -> void:
 		tag.add_theme_color_override("font_color", UiTheme.ACCENT)
 	else:
 		tag.text = "GESCHAFFT"
-		tag.add_theme_color_override("font_color", UiTheme.TEXT.lerp(CAPTION, 0.4))
+		tag.add_theme_color_override("font_color", UiTheme.TEXT)
 	# Multiplayer: statt "GESCHAFFT" zaehlt die Platzierung (FULL COMBO /
 	# NICHT GESCHAFFT bleiben als Zusatz sichtbar).
 	if Lobby.in_round() and tag.text == "GESCHAFFT":
 		tag.queue_free()
 	else:
-		col.add_child(tag)
+		_ring_ctrl.add_child(tag)
 		_reveal.append(tag)
 	_add_fail_reason(col, 20)
 	if Lobby.in_round():
@@ -1082,7 +1008,7 @@ func _build_buttons(group: Control) -> void:
 	if not is_replay and not lobby and bool(_data.get("can_share", true)):
 		bar.add_child(ScoreShare.make_button(GameSession.osz_path, GameSession.difficulty_version,
 			int(_stats.get("score", 0)), score_mode(), "",
-			func(b: Button): UiTheme.style_button(b, false)))
+			func(b: Button): UiTheme.style_ghost_button(b)))
 	if bool(_data.get("can_replay", true)):
 		var rp := _button("Selbst spielen" if is_replay else "▶  Replay ansehen", false,
 			replay_pressed.emit)
@@ -1259,10 +1185,8 @@ func _badge(t: String, col: Color) -> PanelContainer:
 	var b := PanelContainer.new()
 	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(col, 0.13)
-	sb.border_color = Color(col, 0.55)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(7)
+	sb.bg_color = Color(col, 0.10)
+	sb.set_corner_radius_all(UiTheme.R_SMALL)
 	sb.content_margin_left = 10
 	sb.content_margin_right = 10
 	sb.content_margin_top = 3
@@ -1390,7 +1314,10 @@ func _pp_block() -> PanelContainer:
 func _button(t: String, primary: bool, cb: Callable, key: String = "") -> Button:
 	var b := Button.new()
 	b.custom_minimum_size = Vector2(0, 50)
-	UiTheme.style_button(b, primary)
+	if primary:
+		UiTheme.style_button(b, true)
+	else:
+		UiTheme.style_ghost_button(b)
 	b.pressed.connect(cb)
 	if key == "":
 		b.text = t
@@ -1405,7 +1332,9 @@ func _button(t: String, primary: bool, cb: Callable, key: String = "") -> Button
 	var l := Label.new()
 	l.text = t
 	l.add_theme_font_size_override("font_size", 16)
-	l.add_theme_color_override("font_color", Color(0.02, 0.05, 0.08) if primary else UiTheme.TEXT)
+	l.add_theme_color_override("font_color", UiTheme.ON_ACCENT if primary else UiTheme.TEXT)
+	if primary:
+		l.add_theme_font_override("font", UiTheme.heading_font(0))
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hb.add_child(l)
 	hb.add_child(_keycap(key, primary))
@@ -1449,42 +1378,6 @@ func _keycap(key: String, on_primary: bool) -> PanelContainer:
 	return cap
 
 
-## Radiale Verlaufs-Textur (Mitte -> Rand). inner_stop: ab wo der Verlauf
-## beginnt (0 = sofort).
-func _radial_tex(center: Color, edge: Color, inner_stop: float) -> GradientTexture2D:
-	var g := Gradient.new()
-	g.set_color(0, center)
-	g.set_color(1, edge)
-	if inner_stop > 0.0:
-		g.add_point(inner_stop, center)
-	else:
-		g.add_point(0.45, center.lerp(edge, 0.7))
-	var gt := GradientTexture2D.new()
-	gt.gradient = g
-	gt.fill = GradientTexture2D.FILL_RADIAL
-	gt.fill_from = Vector2(0.5, 0.5)
-	gt.fill_to = Vector2(1.0, 0.5) if inner_stop <= 0.0 else Vector2(1.15, 1.15)
-	gt.width = 256
-	gt.height = 256
-	return gt
-
-
-## Gefuellte Scheibe mit weicher Kante (fuer die Innenflaeche des Rings).
-func _disc_tex(col: Color) -> GradientTexture2D:
-	var g := Gradient.new()
-	g.set_color(0, col)
-	g.set_color(1, Color(col, 0.0))
-	g.add_point(0.96, col)
-	var gt := GradientTexture2D.new()
-	gt.gradient = g
-	gt.fill = GradientTexture2D.FILL_RADIAL
-	gt.fill_from = Vector2(0.5, 0.5)
-	gt.fill_to = Vector2(1.0, 0.5)
-	gt.width = 256
-	gt.height = 256
-	return gt
-
-
 func _load_cover() -> Texture2D:
 	var tex = _data.get("cover", null)
 	if tex is Texture2D:
@@ -1506,24 +1399,16 @@ func _draw_ring() -> void:
 	var c := _ring_ctrl
 	var ctr := c.size * 0.5
 	var r := minf(c.size.x, c.size.y) * 0.5 - 10.0
-	c.draw_arc(ctr, r, 0.0, TAU, 160, Color(1, 1, 1, 0.08), 6.0, true)
-	c.draw_arc(ctr, r - 14.0, 0.0, TAU, 160, Color(1, 1, 1, 0.05), 1.0, true)
-	# Viertel-Ticks am Aussenring.
-	for i in 4:
-		var a := -PI * 0.5 + TAU * 0.25 * i
-		var dir := Vector2(cos(a), sin(a))
-		c.draw_line(ctr + dir * (r + 7.0), ctr + dir * (r + 13.0), Color(1, 1, 1, 0.16), 1.5, true)
+	c.draw_arc(ctr, r, 0.0, TAU, 180, Color(UiTheme.TEXT, 0.13), 4.0, true)
 	var acc := clampf(float(_stats.get("accuracy", 0.0)), 0.0, 1.0) * _ring_t
 	if acc <= 0.0:
 		return
 	var a0 := -PI * 0.5
 	var a1 := a0 + TAU * acc
 	var pts := maxi(int(160.0 * acc), 8)
-	# Weicher Unterleger + scharfe Linie; Farbe laeuft von Rang-Farbe zu hell.
-	c.draw_arc(ctr, r, a0, a1, pts, Color(_rank_color, 0.12), 14.0, true)
-	c.draw_arc(ctr, r, a0, a1, pts, Color(_rank_color, 0.88), 5.0, true)
+	c.draw_arc(ctr, r, a0, a1, pts, _rank_color, 4.0, true)
 	var tip := ctr + Vector2(cos(a1), sin(a1)) * r
-	c.draw_circle(tip, 4.5, _rank_color.lerp(Color.WHITE, 0.55))
+	c.draw_circle(tip, 4.0, _rank_color, true, -1.0, true)
 
 
 func _set_ring_t(t: float) -> void:
@@ -1621,55 +1506,21 @@ func _two_frames() -> bool:
 func _play_intro() -> void:
 	for c in _reveal:
 		c.modulate.a = 0.0
-	_rank_lbl.modulate.a = 0.0
-	_rank_glow.modulate.a = 0.0
 	_left_panel.modulate.a = 0.0
-	# Zwei Frames: Container-Sortierung ist deferred, erst dann stimmen Positionen.
 	if not await _two_frames():
 		return
-	# Gestaffeltes Einblenden aller Bloecke.
 	var tw := create_tween().set_parallel(true)
+	tw.tween_property(_left_panel, "modulate:a", 1.0, 0.20)
 	for i in _reveal.size():
-		tw.tween_property(_reveal[i], "modulate:a", 1.0, 0.32).set_delay(0.05 + STAGGER * i)
-	# Linkes Panel gleitet weich herein.
-	var lx := _left_panel.position.x
-	_left_panel.position.x = lx - 36.0
-	tw.tween_property(_left_panel, "position:x", lx, 0.45) \
-		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	tw.tween_property(_left_panel, "modulate:a", 1.0, 0.3)
-
-	# Score + Genauigkeit zaehlen hoch.
+		tw.tween_property(_reveal[i], "modulate:a", 1.0, 0.24).set_delay(STAGGER * i)
 	var score := float(_stats.get("score", 0))
 	var acc := float(_stats.get("accuracy", 0.0))
 	tw.tween_method(_set_counters.bind(score, acc), 0.0, 1.0, SCORE_COUNT_TIME) \
-		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT).set_delay(0.15)
-	# Anteil-Balken + Histogramm wachsen.
-	for i in _bars.size():
-		var fill: Panel = _bars[i][0]
-		tw.tween_property(fill, "anchor_right", float(_bars[i][1]), 0.6) \
-			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT).set_delay(0.3 + 0.04 * i)
-	tw.tween_method(_set_hist_t, 0.0, 1.0, 0.7) \
-		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT).set_delay(0.45)
-	# Genauigkeits-Ring laeuft synchron zum Zaehler voll.
-	tw.tween_method(_set_ring_t, 0.0, 1.0, 1.1) \
-		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT).set_delay(0.3)
-
-	# Rank: Zoom-Pop, Glow faehrt weich hoch, danach Glanz-Sweep.
-	var box := Vector2(RING, RING)
-	_rank_lbl.pivot_offset = box * 0.5
-	_rank_lbl.scale = Vector2.ONE * 1.25
-	_rank_mat.set_shader_parameter("box", box)
-	_rank_mat.set_shader_parameter("sweep", -1.0)
-	tw.tween_property(_rank_lbl, "scale", Vector2.ONE, 0.45) \
-		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT).set_delay(0.35)
-	tw.tween_property(_rank_lbl, "modulate:a", 1.0, 0.25).set_delay(0.35)
-	tw.tween_property(_rank_glow, "modulate:a", 1.0, 0.9).set_delay(0.45)
-	tw.tween_method(_set_sweep, -0.2, 1.2, 0.8) \
-		.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT).set_delay(0.95)
-	tw.chain().tween_callback(_start_idle_sweep)
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT).set_delay(0.12)
 
 
 func _set_counters(t: float, score: float, acc: float) -> void:
+	_set_ring_t(t)
 	if is_instance_valid(_score_lbl):
 		_score_lbl.text = fmt_int(int(roundf(score * t)))
 	if is_instance_valid(_acc_lbl):
@@ -1680,23 +1531,6 @@ func _set_hist_t(t: float) -> void:
 	_hist_t = t
 	if is_instance_valid(_hist_ctrl):
 		_hist_ctrl.queue_redraw()
-
-
-func _set_sweep(v: float) -> void:
-	if _rank_mat != null:
-		_rank_mat.set_shader_parameter("sweep", v)
-
-
-## Ruhiger Wiederholungs-Sweep alle paar Sekunden (dezent, kein Flackern).
-func _start_idle_sweep() -> void:
-	if not is_inside_tree() or _rank_mat == null:
-		return
-	if is_instance_valid(_main_row):
-		_main_row.queue_sort()
-	var tw := create_tween().set_loops()
-	tw.tween_interval(5.0)
-	tw.tween_method(_set_sweep, -0.2, 1.2, 1.1) \
-		.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -2389,7 +2223,13 @@ func _add_section_band(graphs: Control, jlog: Array) -> void:
 	band.weak = weakest_section(secs)
 	if band.weak >= 0:
 		band.weak_text = tr("schwächste Stelle %s") % fmt_clock(float(secs[band.weak].t0))
-	band.custom_minimum_size = Vector2(0, 28)
+	band.custom_minimum_size = Vector2(0, 28 if band.weak >= 0 else 10)
+	# Unter beiden Diagrammen gleich viel Platz fuer die Abschnittsmarken
+	# lassen. So liegen die beiden Zeitachsen auf derselben Grundlinie.
+	var spacer := Control.new()
+	spacer.custom_minimum_size = band.custom_minimum_size
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	graphs.get_child(0).add_child(spacer)
 	if not bool(_data.get("is_fail", false)):
 		box.add_child(band)
 		return
