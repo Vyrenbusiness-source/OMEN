@@ -47,6 +47,7 @@ func _run() -> void:
 	_test_modes()
 	_test_mtime()
 	_test_recs()
+	_test_for_you()
 	_test_menu_stack()
 	_test_mode_stars()
 	_test_panel_helpers()
@@ -219,7 +220,33 @@ func _test_mtime() -> void:
 	DirAccess.remove_absolute(TMP)
 
 
-## "For you": Zustand, Stufe, Anzahl, Start-Vorschlaege, Rechnung, Laeufe, Grund, Stil.
+## "For you": Besitz vor dem Ranking pruefen, auch bei spaeteren Downloads.
+func _test_for_you() -> void:
+	var owned := {110: true, "nightfall|testtrack": true}
+	var rows: Array = [
+		{"id": 110, "artist": "Other", "title": "Already downloaded", "stars": 2.5},
+		{"id": 111, "artist": "Night Fall", "title": "Test - Track!", "stars": 2.5},
+		{"id": 0, "title": "No download", "stars": 2.5},
+		null,
+	]
+	for i in 11:
+		rows.append({"id": 201 + i, "artist": "Artist %d" % i, "title": "Song %d" % i, "stars": 2.5})
+	var free: Array = SS.rec_unowned(rows, owned)
+	_ok(free.size() == 11 and int(free[0].id) == 201, "For you: Set-ID, Artist/Titel und ungueltige Treffer entfernt")
+	var query := {"lo": 2.0, "hi": 3.0, "target": 2.5}
+	var ranked := Recommender.online_rank(query, {}, free, SS.REC_ONLINE_N * Recommender.PAGE_MAX)
+	var first := Recommender.page_slice(ranked, 0, SS.REC_ONLINE_N)
+	var next := Recommender.page_slice(ranked, 1, SS.REC_ONLINE_N)
+	_ok(first.size() == 8 and next.size() == 3, "For you: nur neue Songs auf allen Seiten")
+	owned[201] = true
+	var after: Array = SS.rec_unowned(ranked, owned)
+	_ok(after.size() == 10 and int(after[0].id) == 202, "For you: Download sofort aus der Liste entfernt")
+	for i in 11:
+		owned[201 + i] = true
+	_ok(SS.rec_unowned(rows, owned).is_empty(), "For you: keine lokalen Ersatzvorschlaege")
+	_ok(rows.size() == 15 and SS.rec_unowned(rows, {}).size() == 13, "For you: Cache bleibt nach Filterung intakt")
+
+
 func _test_recs() -> void:
 	var st: Dictionary = SS.rec_sanitize({"levels": {"mania": "push", "trace": "quatsch"}, "hidden": 1})
 	_ok(st.levels.mania == "push" and st.levels.trace == "challenge",
@@ -227,34 +254,27 @@ func _test_recs() -> void:
 	_ok(st.hidden == true and st.collapsed == false, "rec_sanitize: Schalter als bool")
 	_ok(SS.rec_sanitize(null).levels.size() == SS.PLAY_MODES.size(), "rec_sanitize(null): alle Modi")
 	_ok(SS.rec_level(st, "mania") == "push" and SS.rec_level({}, "trace") == "challenge", "rec_level")
-	_ok(SS.rec_count(720.0) == 3 and SS.rec_count(1080.0) == 5, "rec_count: 3 bei 720, 5 bei 1080")
-	var cands: Array = []
-	for i in 12:
-		cands.append({"set": "s%d" % (i / 2), "diff": "d%d" % i, "stars": 0.6 + 0.4 * i, "osu_mode": 3})
-	cands.append({"set": "ss", "diff": "d", "stars": 1.2, "osu_mode": 3, "best_grade": "SS"})
-	cands.append({"set": "std", "diff": "d", "stars": 1.1, "osu_mode": 0})
-	var sp: Array = SS.rec_starters("mania", cands, 3)
-	_ok(sp.size() == 3 and float(sp[0].stars) >= 1.0 and sp[0].set != "ss" and sp[0].set != "std",
-		"rec_starters: leichteste ab 1 Stern, ohne SS/unspielbar")
-	var sets := {}
-	for x in sp:
-		sets[x.set] = true
-	_ok(sets.size() == 3, "rec_starters: eine Map je Set")
-	var few: Dictionary = SS.rec_compute("mania", "challenge", cands, [], 3)
-	_ok(few.starter == true and few.items.size() == 3, "rec_compute: unter 5 Laeufen Start-Vorschlaege")
+	var cands := [{"set": "local.osz", "diff": "Easy", "stars": 1.2, "osu_mode": 3}]
+	var few: Dictionary = SS.rec_compute("mania", "push", cands, [])
+	_ok(few.starter and not few.has("items"), "For you: auch ohne Laeufe keine lokalen Startvorschlaege")
+	_ok(few.query == Recommender.online_query("mania", "easy", Recommender.skill("mania", [])),
+		"For you: Einsteiger suchen im leichten Bereich")
 	var runs: Array = []
 	for i in 8:
 		runs.append({"set": "r%d" % i, "diff": "d", "stars": 2.6, "accuracy": 0.9, "pp": 20.0,
 			"grade": "A", "date": "2026-01-0%dT10:00:00" % (i + 1)})
-	var full: Dictionary = SS.rec_compute("mania", "challenge", cands, runs, 3, 1800000000)
-	_ok(full.starter == false and absf(float(full.comfort) - 2.6) < 0.3 and not full.items.is_empty(),
-		"rec_compute: Vorschlaege mit Level um 2,6 (%.2f)" % float(full.comfort))
+	var full: Dictionary = SS.rec_compute("mania", "challenge", cands, runs)
+	_ok(not full.starter and absf(float(full.comfort) - 2.6) < 0.3 and not full.has("items"),
+		"For you: eigene Laeufe bestimmen das Level")
+	for mode in ["mania", "trace"]:
+		for lv in Recommender.LEVELS:
+			var profile: Dictionary = SS.rec_compute(mode, lv, cands, runs)
+			_ok(profile.query == Recommender.online_query(mode, lv, Recommender.skill(mode, runs)),
+				"For you: Online-Suche fuer %s / %s" % [mode, lv])
 	var rr: Array = SS.rec_runs([{"set": "a.osz", "diff": "Hard ", "stars": -1.0},
 		{"set": "a.osz", "diff": "Hard | x", "stars": -1.0}, {"set": "b.osz", "diff": "X", "stars": -1.0}],
 		{"a.osz|Hard": 3.2})
 	_ok(rr.size() == 2 and float(rr[0].stars) == 3.2 and rr[1].diff == "Hard", "rec_runs: Sterne + Version gebunden")
-	_ok(SS.rec_join_reason("expected 90 %", "") == "expected 90 %", "Grund ohne Stil")
-	_ok(SS.rec_join_reason("expected 90 %", "Jacks, like your favourites").contains("Jacks"), "Grund mit Stil")
 	var osu := "[General]\nMode: 3\n[Difficulty]\nCircleSize:4\n[HitObjects]\n"
 	for i in 40:
 		osu += "64,192,%d,1,0,0:0:0:0:\n" % (i * 120)

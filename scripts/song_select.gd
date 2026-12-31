@@ -375,7 +375,7 @@ func _ready() -> void:
 	elif OS.get_cmdline_args().has("--shot-sv"):
 		_shot_sv.call_deferred()
 	elif _arg_value("--shot-recs") != null:
-		# Harness: "For you" mit Beispiel-Profil und Online-Gruppe (ohne Netz) als PNG.
+		# Harness: "For you" mit Beispiel-Profil und neuen Songs (ohne Netz) als PNG.
 		_shot_recs.call_deferred()
 	elif OS.get_cmdline_args().has("--shot-modes"):
 		# Harness: Scores je Modus (Browser, Results, Profil) als PNGs.
@@ -2889,6 +2889,8 @@ func _set_foryou_mode(on: bool) -> void:
 	_apply_recs_visibility()
 	_restyle_filter_btn()
 	if on:
+		if _rec_res.is_empty():
+			_recs_render()
 		_recs_refresh()
 
 
@@ -3994,6 +3996,7 @@ func _confirm_delete(ms: MapSet) -> void:
 		var was_selected := _selected_set == ms
 		_library.scan()
 		_refresh_filter(_search.text)
+		_recs_library_changed()
 		if was_selected and not _filtered.is_empty():
 			_select_set(_filtered[0], _easiest(_filtered[0]))
 		dlg.queue_free())
@@ -4054,8 +4057,6 @@ func _update_info_panel() -> void:
 	if _selected_set == null:
 		return
 	_bt_us = Time.get_ticks_usec()
-	_recs_mark_selected()
-	_bt("recs")
 	var m := _selected_set.meta_at(_selected_diff)
 	# Sofort das Original anfordern. Bei einem Diff-Wechsel bleibt es stehen.
 	_hover_row = null
@@ -5765,6 +5766,7 @@ func _on_import_finished(res: Dictionary) -> void:
 		# Cache ist im Thread vorgebaut (MapLibrary.prebuild): scan liest nur noch.
 		_library.scan()
 		_refresh_filter(_search.text)
+		_recs_library_changed()
 		last = String(imported[imported.size() - 1])
 	var parts: Array[String] = []
 	if bool(res.get("cancelled", false)):
@@ -6102,7 +6104,7 @@ func _on_online_downloaded(_set_id: int, osz_path: String, select: bool) -> void
 	_library.scan()
 	_refresh_filter(_search.text)
 	_mode_stars_start()
-	_recs_refresh()
+	_recs_library_changed()
 	if not select:
 		return
 	for ms in _filtered:
@@ -6549,24 +6551,18 @@ func _headless_report() -> void:
 # ---------------------------------------------------------------------------
 # "For you": Vorschlaege je Modus (Recommender, docs/recommend.md)
 # ---------------------------------------------------------------------------
-# Ruhiger Block ueber der Liste: Kopf "For you" + Stufe Easy/Challenge/Push,
-# darunter 3 Kacheln (720p) bzw. 5 Zeilen (ab 900 px Hoehe). Klick waehlt die
-# Map. Stufe je Modus, Ein-/Ausklappen und Ausblenden in browser_state.cfg.
-# Rechnen im Thread (Laeufe aus ScoreStore, Max-pp-Cache, Recommender).
+# "For you" zeigt ausschliesslich neue Songs. Lokale Maps liefern die
+# Spielstaerke und das Stilprofil, aber keine Zeilen fuer die Vorschlagsliste.
 
 const REC_MIN_RUNS := 5          # darunter: Start-Vorschlaege nach leichten Sternen
-const REC_STARTER_MIN := 1.0     # Start-Vorschlaege: leichteste Maps ab 1 Stern
-const REC_TALL_H := 900.0        # ab dieser Fensterhoehe 5 Zeilen statt 3 Kacheln
-const REC_TILE_H := 62.0
-const REC_ROW_H := 54.0
-const REC_COVER := 44.0
-const REC_MAXPP_CAP := 400       # hoechstens so viele Max-pp-Abfragen je Rechnung
+const REC_ROW_H := 78.0
+const REC_COVER := 58.0
 const REC_STYLE_PATH := "user://rec_style.cfg"  # Stil-Merkmale je Diff (Notenfolge), gecacht
 const REC_STYLE_CAP := 60        # hoechstens so viele neue Diffs je Rechnung auswerten
 const REC_SEEN_PATH := "user://rec_seen.cfg"      # wie oft ein Vorschlag schon gezeigt wurde
 const REC_SEEN_DAYS := 21        # aeltere Eintraege verfallen
 const REC_ONLINE_PATH := "user://rec_online.cfg"  # Antworten der Online-Suche (12 h)
-const REC_ONLINE_N := 2          # Online-Kacheln je Seite (breit genug fuer Grund + "Get")
+const REC_ONLINE_N := 8          # neue Songs je Seite
 
 var _rec := {"levels": {}, "collapsed": false, "hidden": false}
 var _rec_box: VBoxContainer
@@ -6580,11 +6576,9 @@ var _rec_thread: Thread
 var _rec_token := 0
 var _rec_again := false
 var _rec_dirty := false
-var _rec_res := {}               # {mode, starter, items, comfort}
-var _rec_lookup := {}            # "datei|version" -> [MapSet, diff]
-var _rec_rows: Array = []        # {btn, ms, diff}
+var _rec_res := {}               # {mode, starter, comfort, taste, profile, query}
 var _rec_cover_mat: ShaderMaterial
-var _rec_page := 0               # Seite ("Show more"), gilt fuer lokale und Online-Vorschlaege
+var _rec_page := 0
 var _rec_frozen := false         # Harness: festes Beispiel, keine Rechnung
 var _rec_seen := {}              # "modus|datei|version" bzw. "modus|online:<id>" -> [Anzahl, Tag]
 var _rec_seen_loaded := false
@@ -6593,13 +6587,17 @@ var _rec_on_loaded := false
 var _rec_on_list: Array = []     # geordnete Online-Vorschlaege der aktuellen Suche
 var _rec_on_rows := {}           # Set-ID -> {cover, get, sub, text}
 var _rec_on_fail_at := 0
-var _rec_on_offset := 0
+var _rec_pending := false
 var _rec_blank: ImageTexture
 static var _rec_tr_loaded := false
 
 ## Deutsche Texte der Vorschlaege (Quelle Englisch = Schluessel), ohne Eintrag
 ## in translations/.
 const REC_DE := {
+	"Looking for new songs...": "Suche nach neuen Songs ...",
+	"No new matches. Try another level.": "Keine neuen Treffer. Probiere eine andere Stufe.",
+	"No new suggestions available.": "Aktuell keine neuen Empfehlungen.",
+	"Recommendations are unavailable offline.": "Offline sind keine neuen Empfehlungen verf\u00fcgbar.",
 	"Your style: %s": "Dein Stil: %s",
 	"fits: %s": "passt: %s",
 	"like %s": "wie %s",
@@ -6611,7 +6609,7 @@ const REC_DE := {
 	"Not in your library yet": "Noch nicht in deiner Bibliothek",
 	"Get": "Laden",
 	"Retry": "Nochmal",
-	"Download and play right away": "Herunterladen und sofort spielen",
+	"Download and select": "Herunterladen und ausw\u00e4hlen",
 	"Click to listen": "Klicken zum Vorhören",
 	"Playing preview": "Vorschau läuft",
 	"From the maps you play in %s": "Aus den Maps, die du in %s spielst",
@@ -6643,53 +6641,14 @@ static func rec_level(state: Dictionary, mode: String) -> String:
 			else Recommender.LEVEL_DEFAULT
 
 
-## 3 Kacheln nebeneinander, ab REC_TALL_H Fensterhoehe 5 Zeilen.
-static func rec_count(view_h: float) -> int:
-	return 5 if view_h >= REC_TALL_H else 3
-
-
-## Wenig Daten: leichteste spielbare Maps (ab REC_STARTER_MIN), eine je Set, ohne SS.
-static func rec_starters(mode: String, cands: Array, n: int) -> Array:
-	var pool: Array = []
-	for c in cands:
-		if not (c is Dictionary):
-			continue
-		var st := float(c.get("stars", -1.0))
-		if st <= 0.0 or str(c.get("best_grade", "")) == "SS" \
-				or not Recommender.playable(mode, int(c.get("osu_mode", 3))):
-			continue
-		pool.append(c)
-	pool.sort_custom(func(a, b):
-		var la := float(a.stars) < REC_STARTER_MIN
-		var lb := float(b.stars) < REC_STARTER_MIN
-		if la != lb:
-			return lb  # zu leichte Maps (< 1 Stern) nur zum Auffuellen
-		if not is_equal_approx(float(a.stars), float(b.stars)):
-			return float(a.stars) < float(b.stars)
-		if str(a.set) != str(b.set):
-			return str(a.set) < str(b.set)
-		return str(a.diff) < str(b.diff))
-	var out: Array = []
-	var seen := {}
-	for c in pool:
-		if out.size() >= n:
-			break
-		if seen.has(str(c.set)):
-			continue
-		seen[str(c.set)] = true
-		out.append({"set": c.set, "diff": c.diff, "stars": float(c.stars),
-			"reason": TranslationServer.translate("Easy start")})
-	return out
-
-
-## Vorschlaege oder (unter REC_MIN_RUNS Laeufen) Start-Vorschlaege.
-static func rec_compute(mode: String, level: String, cands: Array, runs: Array,
-		n: int, now: int = 0, tst: Dictionary = {}, seen: Dictionary = {}) -> Dictionary:
-	var sk := Recommender.skill(mode, runs)
-	if runs.size() < REC_MIN_RUNS:
-		return {"starter": true, "items": rec_starters(mode, cands, n), "comfort": float(sk.comfort)}
-	return {"starter": false, "items": Recommender.suggest(mode, level, cands, n, runs, now, tst, seen),
-		"comfort": float(sk.comfort)}
+## Lokale Ergebnisse bestimmen ausschliesslich das Profil und die Online-Suche.
+static func rec_compute(mode: String, level: String, cands: Array, runs: Array, taste: Dictionary = {}) -> Dictionary:
+	var skill := Recommender.skill(mode, runs)
+	var starter := runs.size() < REC_MIN_RUNS
+	var lv := Recommender.LEVEL_EASY if starter else level
+	return {"mode": mode, "starter": starter, "comfort": skill.comfort, "taste": taste,
+		"profile": Recommender.profile_text(taste, 6), "profile_parts": Recommender.profile_parts(taste),
+		"query": Recommender.online_query(mode, lv, skill, taste, rec_star_shift(mode, cands))}
 
 
 ## osu!-Sterne minus Modus-Sterne (Median der eigenen Maps des Such-Modus):
@@ -6877,31 +6836,6 @@ static func rec_runs(runs: Array, stars: Dictionary) -> Array:
 		c["stars"] = st
 		out.append(c)
 	return out
-
-
-## Mania + Push: Max-pp (SS) aus dem StarService-Cache an Kandidaten im
-## Push-Fenster haengen; ohne Cache-Eintrag schaetzt der Recommender.
-static func rec_fill_max_pp(cands: Array, runs: Array) -> void:
-	var rng := Recommender.star_range(Recommender.skill("mania", runs), Recommender.LEVEL_PUSH)
-	var cfg := ConfigFile.new()  # einmal laden (max_pp_cached liest je Aufruf neu)
-	if cfg.load(StarService.CACHE_PATH) != OK or not cfg.has_section(StarService.MAXPP_SECTION):
-		return
-	var base := {}
-	var asked := 0
-	for c in cands:
-		var st := float(c.get("stars", -1.0))
-		var osz := str(c.get("osz", ""))
-		if st < rng.x or st > rng.y or osz == "":
-			continue
-		asked += 1
-		if asked > REC_MAXPP_CAP:
-			return
-		if not base.has(osz):
-			base[osz] = StarService._cache_key(osz)
-		var key := "%s|%s" % [base[osz], c.get("inner", "")]
-		var v := float(cfg.get_value(StarService.MAXPP_SECTION, key, -1.0))
-		if v >= 0.0:
-			c["max_pp"] = v
 
 
 ## modes.csv (Quelle Englisch) auch auf Deutsch, ohne Eintrag in project.godot.
@@ -7124,10 +7058,8 @@ func _recs_refresh_later() -> void:
 ## Hauptthread aus Bibliothek und Caches (keine Berechnung).
 func _recs_job() -> Dictionary:
 	var mode := _play_mode
-	var idx := _scores_for_mode()
 	var cands: Array = []
 	var stars := {}
-	_rec_lookup = {}
 	if not _rec_seen_loaded:
 		_rec_seen_loaded = true
 		var scfg := ConfigFile.new()
@@ -7136,7 +7068,6 @@ func _recs_job() -> Dictionary:
 			_rec_seen = sv if sv is Dictionary else {}
 	for ms in _library.mapsets:
 		var file := ms.osz_path.get_file()
-		var info: Dictionary = idx.get(file, {})
 		# Vorschlaege: Mania-Koennen stammt aus 4K-Laeufen -> ohne Tasten-Filter nur 4K.
 		var rec_vm := "mania@4" if _vm() == "mania" else _vm()
 		for i in ms.visible_diffs(rec_vm):
@@ -7149,43 +7080,23 @@ func _recs_job() -> Dictionary:
 			stars[k] = st
 			if st <= 0.0:
 				continue
-			_rec_lookup[k] = [ms, i]
-			var vi: Dictionary = info.get(ver, {})
 			var meta := ms.meta_at(i)
 			var dur := float(meta.get("duration_ms", 0.0))
-			var last := str(vi.get("last", ""))
-			if last != "" and _rec_seen.has("%s|%s" % [mode, k]) \
-					and Recommender._unix(last) / 86400 >= int((_rec_seen["%s|%s" % [mode, k]] as Array)[1]):
-				_rec_seen.erase("%s|%s" % [mode, k])  # seither gespielt: wieder neu
 			cands.append({"set": file, "diff": ver.strip_edges(), "stars": st, "osu_mode": osu_mode,
-				"last_played": last, "best_grade": str(vi.get("grade", "")),
 				"osz": ms.osz_path, "inner": ms.osu_filename_at(i), "artist": ms.artist,
 				"title": ms.title, "mapper": ms.creator, "sv": bool(meta.get("sv", false)),
 				"base_stars": ms.stars_at(i),
 				"bpm": float(meta.get("bpm", -1.0)), "length": dur / 1000.0 if dur > 0.0 else -1.0})
-	var per := rec_count(get_viewport_rect().size.y)
-	return {"mode": mode, "level": rec_level(_rec, mode), "n": per * Recommender.PAGE_MAX, "cands": cands,
-		"stars": stars, "seen": rec_seen_counts(_rec_seen, mode, Recommender.now_local() / 86400)}
+	return {"mode": mode, "level": rec_level(_rec, mode), "cands": cands, "stars": stars}
 
 
 func _recs_work(job: Dictionary, tok: int) -> void:
 	var runs := rec_runs(Recommender.runs_from_store(str(job.mode)), job.stars)
-	if job.mode == "mania" and job.level == Recommender.LEVEL_PUSH and runs.size() >= REC_MIN_RUNS:
-		rec_fill_max_pp(job.cands, runs)
 	var tst := {}
 	if runs.size() >= REC_MIN_RUNS:
 		rec_fill_style(job.cands)
 		tst = rec_taste(str(job.mode), job.cands, runs)
-	var res := rec_compute(str(job.mode), str(job.level), job.cands, runs, int(job.n), 0, tst,
-		job.get("seen", {}))
-	res["mode"] = job.mode
-	# Stilprofil (sichtbar) und Suchauftrag fuer Online-Vorschlaege.
-	res["taste"] = tst
-	res["profile"] = Recommender.profile_text(tst, 6)
-	res["profile_parts"] = Recommender.profile_parts(tst)
-	var lv := Recommender.LEVEL_EASY if bool(res.starter) else str(job.level)
-	res["query"] = Recommender.online_query(str(job.mode), lv, Recommender.skill(str(job.mode), runs), tst,
-		rec_star_shift(str(job.mode), job.cands))
+	var res := rec_compute(str(job.mode), str(job.level), job.cands, runs, tst)
 	_recs_done.call_deferred(res, tok)
 
 
@@ -7211,100 +7122,46 @@ func _recs_render() -> void:
 	if _rec_box == null:
 		return
 	if _rec_body != null:
+		_rec_box.remove_child(_rec_body)
 		_rec_body.queue_free()
 		_rec_body = null
-	_rec_rows.clear()
 	_rec_on_rows.clear()
-	# Eigener Tab: volle Spaltenhoehe, Vorschlaege untereinander.
-	var n := maxi(rec_count(get_viewport_rect().size.y), 6)
-	var tall := n > 3
 	var starter := bool(_rec_res.get("starter", false))
 	var comfort := float(_rec_res.get("comfort", -1.0))
 	var profile := str(_rec_res.get("profile", ""))
-	var level_txt := (tr("Your level: about %s") % _stars_text(comfort)) if comfort > 0.0 else ""
-	if starter:
-		_rec_sub.text = tr("Play a few maps to get suggestions")
-		_rec_sub.tooltip_text = ""
-	else:
-		_rec_sub.text = level_txt
-		_rec_sub.tooltip_text = ""
-	if starter:
-		profile = ""
-	var valid: Array = []
-	for it in _rec_res.get("items", []):
-		var hit = _rec_lookup.get("%s|%s" % [it.set, it.diff])
-		if hit == null:
-			continue
-		valid.append({"ms": hit[0], "diff": hit[1], "stars": float(it.stars),
-			"reason": str(it.get("reason", "")), "acc": float(it.get("expected_acc", -1.0)),
-			"style": str(it.get("style_reason", "")), "key": "%s|%s" % [it.set, it.diff]})
-	# Seiten: "Show more" blaettert, gerechnet ist schon alles (kein Ruckeln).
-	var pages := maxi(Recommender.page_count(valid.size(), n),
-		Recommender.page_count(_rec_on_list.size(), REC_ONLINE_N))
+	_rec_sub.text = tr("Not in your library yet")
+	if not starter and comfort > 0.0:
+		_rec_sub.text = tr("Your level: about %s") % _stars_text(comfort)
+	_rec_sub.tooltip_text = tr("Not in your library yet")
+	var pages := Recommender.page_count(_rec_on_list.size(), REC_ONLINE_N)
 	_rec_page = posmod(_rec_page, pages)
-	var items := Recommender.page_slice(valid, _rec_page, n)
 	var online := Recommender.page_slice(_rec_on_list, _rec_page, REC_ONLINE_N)
 	var body := VBoxContainer.new()
-	body.add_theme_constant_override("separation", 6)
+	body.add_theme_constant_override("separation", 8)
 	if profile != "" or pages > 1:
 		body.add_child(_rec_profile_row(profile, pages))
-	if items.is_empty():
-		var empty := Label.new()
-		empty.custom_minimum_size = Vector2(0, 30)
+	if online.is_empty():
+		var message := tr("No new suggestions available.") if starter else tr("No new matches. Try another level.")
+		if _rec_pending or _rec_res.is_empty():
+			message = tr("Looking for new songs...")
+		elif _rec_net_off() or _rec_on_fail_at > 0:
+			message = tr("Recommendations are unavailable offline.")
+		var empty := _rec_label(body, message, 15, COL_DIM)
+		empty.custom_minimum_size.y = 64
 		empty.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		empty.add_theme_font_size_override("font_size", 13)
-		empty.add_theme_color_override("font_color", COL_DIM)
-		var pending := _star_src() != "mania" and (_bg_thread != null or not _bg_queue.is_empty())
-		empty.text = tr("Calculating stars …") if pending \
-				else tr("No fitting map in your library. Try another level or get maps online.")
-		body.add_child(empty)
-	elif tall:
-		for it in items:
-			body.add_child(_rec_card(it, true))
-	else:
-		var hb := HBoxContainer.new()
-		hb.add_theme_constant_override("separation", 8)
-		for it in items:
-			hb.add_child(_rec_card(it, false))
-		for i in range(items.size(), n):
-			hb.add_child(_rec_spacer())  # kurze letzte Seite: Kacheln behalten ihre Breite
-		body.add_child(hb)
-	if not online.is_empty():
-		body.add_child(_rec_online_caption())
-		var ob := HBoxContainer.new()
-		ob.add_theme_constant_override("separation", 8)
-		for o in online:
-			ob.add_child(_rec_online_card(o))
-		for i in range(online.size(), REC_ONLINE_N):
-			ob.add_child(_rec_spacer())
-		body.add_child(ob)
-	var gap := Control.new()  # Luft zur Liste
-	gap.custom_minimum_size = Vector2(0, 2)
-	gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	body.add_child(gap)
-	_rec_body = body
-	_rec_box.add_child(_rec_body)
-	_apply_recs_visibility()
-	_recs_mark_selected()
-	_rec_mark_preview()
-	# Neuheit: was heute gezeigt wurde, zaehlt einmal.
 	var shown: Array = []
-	for it in items:
-		shown.append(str(it.key))
 	for o in online:
+		body.add_child(_rec_online_card(o))
 		shown.append("online:%d" % int(o.id))
-	if not _rec_frozen and _rec_box.is_visible_in_tree() and not bool(_rec.collapsed) \
+	_rec_body = body
+	_rec_box.add_child(body)
+	_apply_recs_visibility()
+	_rec_mark_preview()
+	if not _rec_frozen and not Settings.is_test_run() and _rec_box.is_visible_in_tree() and not shown.is_empty() \
 			and rec_seen_note(_rec_seen, _play_mode, shown, Recommender.now_local() / 86400):
 		var scfg := ConfigFile.new()
 		scfg.set_value("seen", "all", _rec_seen)
 		scfg.save(REC_SEEN_PATH)
-
-
-func _rec_spacer() -> Control:
-	var c := Control.new()
-	c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	return c
 
 
 ## Zeile ueber den Vorschlaegen: links das Stilprofil ("Your style: ..."),
@@ -7347,32 +7204,32 @@ func _rec_profile_row(profile: String, pages: int) -> Control:
 	return row
 
 
-## Ueberschrift der Online-Gruppe.
-func _rec_online_caption() -> Control:
-	var row := HBoxContainer.new()
-	row.custom_minimum_size = Vector2(0, 18)
-	row.add_theme_constant_override("separation", 8)
-	var cap := _rec_label(row, "Online", 13, COL_TEXT)
-	cap.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
-	cap.add_theme_font_override("font", UiTheme.heading_font(1))
-	cap.clip_text = false
-	cap.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
-	cap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	var hint := _rec_label(row, tr("Not in your library yet"), 12, COL_DIM)
-	hint.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
-	hint.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	return row
+## Vor Ranking und Seitenaufteilung nach Set-ID und normalisiertem
+## Interpret/Titel filtern. Der Cache selbst darf auch eigene Maps enthalten.
+static func rec_unowned(results: Array, owned: Dictionary) -> Array:
+	var free: Array = []
+	for r in results:
+		if r is Dictionary and int(r.get("id", 0)) > 0 and OnlineBrowser.visible_result(r, owned, 0.0, 99.0, 0):
+			free.append(r)
+	return free
 
 
-# --- Online-Vorschlaege: Maps, die noch nicht in der Bibliothek liegen ---
+## Auch waehrend die Profilberechnung laeuft, verschwinden neue Downloads
+## und Importe sofort. Ist der Tab zu, wird beim Oeffnen frisch gefiltert.
+func _recs_library_changed() -> void:
+	if _rec_frozen:
+		return
+	if not _rec_on_list.is_empty():
+		_rec_on_list = rec_unowned(_rec_on_list, OnlineBrowser.owned_set_ids(_library))
+		_recs_render()
+	_recs_refresh()
 
-## Liste der Online-Vorschlaege aus dem Cache ordnen und, wenn noetig und
-## erlaubt, eine Mirror-Seite holen (still; ohne Netz bleibt die Gruppe weg).
+
 func _rec_online_update() -> void:
+	_rec_pending = false
 	_rec_on_list = []
 	var q: Dictionary = _rec_res.get("query", {})
-	if q.is_empty() or _rec_frozen or _rec_net_off():
+	if q.is_empty() or _rec_frozen or not _foryou_mode:
 		return
 	if not _rec_on_loaded:
 		_rec_on_loaded = true
@@ -7384,22 +7241,19 @@ func _rec_online_update() -> void:
 	var now := int(Time.get_unix_time_from_system())
 	var cached := Recommender.online_cached(_rec_on_cache, key, now)
 	if not cached.is_empty():
-		var owned := OnlineBrowser.owned_set_ids(_library)
-		var free: Array = []
-		for r in cached:
-			if OnlineBrowser.visible_result(r, owned, 0.0, 99.0, 0):
-				free.append(r)
+		var free := rec_unowned(cached, OnlineBrowser.owned_set_ids(_library))
 		_rec_on_list = Recommender.online_rank(q, _rec_res.get("taste", {}), free,
 			REC_ONLINE_N * Recommender.PAGE_MAX,
 			rec_seen_counts(_rec_seen, _play_mode, Recommender.now_local() / 86400))
 	var page := Recommender.online_fetch_page(_rec_on_cache, key, now, _rec_on_list.size(), REC_ONLINE_N,
 		_rec_on_fail_at)
-	if page < 0:
+	if page < 0 or _rec_net_off():
 		return
 	_ensure_online()
 	var text := str(q.get("genre", ""))
 	if text == "":
 		text = "4k"
+	_rec_pending = true
 	_online.quiet_search(key, text, page * BeatmapMirror.PAGE_SIZE)
 
 
@@ -7416,25 +7270,31 @@ func _rec_net_off() -> bool:
 
 func _on_rec_online(tag: String, results: Array, ok: bool, raw_count: int) -> void:
 	var now := int(Time.get_unix_time_from_system())
-	if not ok:
-		_rec_on_fail_at = now  # kein Netz: Gruppe bleibt einfach weg
+	_rec_pending = false
+	if ok:
+		_rec_on_fail_at = 0
+		Recommender.online_cache_put(_rec_on_cache, tag, results, now, raw_count < BeatmapMirror.PAGE_SIZE)
+		var cfg := ConfigFile.new()
+		cfg.set_value("online", "cache", _rec_on_cache)
+		cfg.save(REC_ONLINE_PATH)
+	else:
+		_rec_on_fail_at = now
+	if not is_inside_tree() or _rec_box == null or not _foryou_mode:
 		return
-	_rec_on_fail_at = 0
-	Recommender.online_cache_put(_rec_on_cache, tag, results, now, raw_count < BeatmapMirror.PAGE_SIZE)
-	var cfg := ConfigFile.new()
-	cfg.set_value("online", "cache", _rec_on_cache)
-	cfg.save(REC_ONLINE_PATH)
-	if not is_inside_tree() or _rec_box == null:
-		return
-	_rec_online_update()
-	if str((_rec_res.get("query", {}) as Dictionary).get("key", "")) == tag:
-		_recs_render()
+	# Die Stufe kann sich waehrend der Anfrage geaendert haben.
+	if ok:
+		_rec_online_update()
+	_recs_render()
 
 
 func _rec_blank_tex() -> ImageTexture:
 	if _rec_blank == null:
-		var img := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+		var img := Image.create(int(REC_COVER), int(REC_COVER), false, Image.FORMAT_RGBA8)
 		img.fill(UiTheme.RAISED)
+		var bars := [8, 18, 26, 14, 8]
+		for i in bars.size():
+			var h := int(bars[i])
+			img.fill_rect(Rect2i(15 + 6 * i, int((REC_COVER - h) / 2), 4, h), COL_DIM)
 		_rec_blank = ImageTexture.create_from_image(img)
 	return _rec_blank
 
@@ -7444,20 +7304,21 @@ func _rec_blank_tex() -> ImageTexture:
 func _rec_online_card(o: Dictionary) -> Control:
 	var id := int(o.id)
 	var btn := Button.new()
-	btn.custom_minimum_size = Vector2(0, REC_TILE_H)
+	btn.custom_minimum_size = Vector2(0, REC_ROW_H)
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.clip_contents = true
 	btn.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	btn.tooltip_text = "%s - %s\n%s\n%s" % [str(o.artist), str(o.title), str(o.reason), tr("Click to listen")]
 	UiTheme._attach_sounds(btn)
-	_style_row(btn, false)
+	_style_rec_row(btn)
 	btn.pressed.connect(_rec_online_preview.bind(o))
 	var hb := HBoxContainer.new()
 	hb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	hb.offset_left = 9
-	hb.offset_right = -9
-	hb.add_theme_constant_override("separation", 10)
+	hb.offset_left = 10
+	hb.offset_right = -16
+	hb.add_theme_constant_override("separation", 14)
 	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	btn.add_child(hb)
 	var mir := get_node_or_null("/root/Mirror")
@@ -7471,7 +7332,7 @@ func _rec_online_card(o: Dictionary) -> Control:
 	cover.material = _rec_cover_mat
 	cover.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hb.add_child(cover)
-	if tex == null and mir != null and id > 0 and str(o.get("cover_url", "")) != "":
+	if tex == null and mir != null and id > 0 and not _rec_net_off() and str(o.get("cover_url", "")) != "":
 		mir.fetch_cover(id, str(o.cover_url))
 	var tb := VBoxContainer.new()
 	tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -7479,21 +7340,33 @@ func _rec_online_card(o: Dictionary) -> Control:
 	tb.add_theme_constant_override("separation", 0)
 	tb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hb.add_child(tb)
-	_rec_label(tb, str(o.title), 13, COL_TEXT)
-	var info := _stars_text(float(o.stars))
+	var title := _rec_label(tb, str(o.title), 19, COL_TEXT)
+	title.add_theme_font_override("font", UiTheme.grade_font())
+	var by := str(o.artist)
+	if not str(o.get("creator", "")).is_empty():
+		by += "  \u00b7  " + str(o.creator)
+	_rec_label(tb, by, 14, Color("#d6d3d5"))
+	var sub := _rec_label(tb, str(o.reason), 13, UiTheme.ACCENT2.lightened(0.18))
+	var stats := VBoxContainer.new()
+	stats.custom_minimum_size.x = 94
+	stats.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	stats.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hb.add_child(stats)
+	var stars := _rec_label(stats, _stars_text(float(o.stars)), 19, _star_color(float(o.stars)))
+	stars.add_theme_font_override("font", UiTheme.heading_font(0))
+	stars.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	if float(o.get("bpm", -1.0)) > 0.0:
-		info += "  ·  %d BPM" % roundi(float(o.bpm))
-	_rec_label(tb, info, 11, Color(0.78, 0.80, 0.88))
-	var sub := _rec_label(tb, str(o.reason), 11, UiTheme.ACCENT2)
+		var bpm := _rec_label(stats, "%d BPM" % roundi(float(o.bpm)), 13, COL_DIM)
+		bpm.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	var get_btn := Button.new()
 	get_btn.text = tr("Get")
-	get_btn.tooltip_text = tr("Download and play right away")
+	get_btn.tooltip_text = tr("Download and select")
 	get_btn.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	get_btn.focus_mode = Control.FOCUS_NONE
-	get_btn.custom_minimum_size = Vector2(52, 26)
+	get_btn.custom_minimum_size = Vector2(86, 36)
+	get_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	get_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	get_btn.add_theme_font_size_override("font_size", 12)
-	UiTheme.style_ghost_button(get_btn, 13)
+	UiTheme.style_ghost_button(get_btn, 15)
 	get_btn.pressed.connect(_rec_online_get.bind(id))
 	hb.add_child(get_btn)
 	_rec_on_rows[id] = {"cover": cover, "get": get_btn, "sub": sub, "text": str(o.reason)}
@@ -7549,7 +7422,7 @@ func _on_rec_dl_failed(set_id: int, message: String) -> void:
 
 
 ## Harness --shot-recs[=Seite] [--shot-out=<png>]: "For you" mit festem
-## Beispiel (Maps der Bibliothek, Beispiel-Profil, Online-Gruppe ohne Netz).
+## Beispiel-Profil und erfundenen Online-Ergebnissen ohne Netz.
 func _shot_recs() -> void:
 	_rec_frozen = true
 	_state_ready = false  # nichts speichern
@@ -7565,17 +7438,8 @@ func _shot_recs() -> void:
 		tr("fits: %s") % ", ".join([tr("Jumpstream"), tr("mapped by %s") % "Kira"]),
 		"",
 	]
-	var job := _recs_job()
-	var items: Array = []
-	var sets := {}
-	for c in job.cands:
-		if sets.has(c.set) or items.size() >= 18:
-			continue
-		sets[c.set] = true
-		items.append({"set": c.set, "diff": c.diff, "stars": float(c.stars),
-			"expected_acc": 0.91 - 0.004 * items.size(), "reason": "",
-			"style_reason": fits[items.size() % fits.size()]})
-	_rec_res = {"mode": _play_mode, "starter": false, "items": items, "comfort": 2.6, "taste": t,
+	_set_foryou_mode(true)
+	_rec_res = {"mode": _play_mode, "starter": false, "comfort": 2.6, "taste": t,
 		"profile": Recommender.profile_text(t, 6), "profile_parts": Recommender.profile_parts(t), "query": {}}
 	_rec_on_list = []
 	var names := ["Glass Harbor", "Second Sun", "Paper Planes at Night", "Low Tide", "Amber Signal",
@@ -7600,8 +7464,6 @@ func _arg_value(name: String) -> Variant:
 	return null
 
 
-const REC_COL_ROW := Color(0.08, 0.08, 0.11, 0.94)
-const REC_COL_ROW_SEL := Color(0.13, 0.13, 0.18, 0.98)
 ## Cover mit runden Ecken (rect_size/radius setzt das Material).
 const _COVER_SHADER := "shader_type canvas_item;
 uniform vec2 rect_size = vec2(52.0, 52.0);
@@ -7615,106 +7477,18 @@ void fragment() {
 }"
 
 
-## Vorschlags-Zeile: dunkle Flaeche, gewaehlt mit Akzent-Rahmen.
-static func _style_row(btn: Button, selected: bool) -> void:
-	# Wie die Diff-Zeilen der Liste: dunkle Flaeche ohne Rahmen, 1 px Linie unten;
-	# gewaehlt Bernstein 16 % + 2 px Strich links, Hover 6 % heller.
+static func _style_rec_row(btn: Button) -> void:
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(UiTheme.ACCENT, 0.16) if selected else Color(0, 0, 0, 0.45)
+	sb.bg_color = Color(0, 0, 0, 0.45)
 	sb.border_width_bottom = 1
 	sb.border_color = ROW_LINE
-	if selected:
-		sb.border_width_left = 2
-		sb.border_color = UiTheme.ACCENT
 	sb.content_margin_left = 8
 	for st in ["normal", "hover", "pressed", "focus"]:
 		var box := sb
-		if st == "hover" and not selected:
+		if st == "hover":
 			box = sb.duplicate()
 			box.bg_color = Color(HOVER_LIFT, HOVER_LIFT, HOVER_LIFT, 0.45 + HOVER_LIFT)
 		btn.add_theme_stylebox_override(st, box)
-
-
-## Vorschlags-Karte: Cover, Titel, Diff, Sterne, Grund.
-## wide = volle Zeile (hohe Fenster), sonst Kachel (drei nebeneinander).
-func _rec_card(it: Dictionary, wide: bool) -> Control:
-	var ms: MapSet = it.ms
-	var diff := int(it.diff)
-	var btn := Button.new()
-	btn.custom_minimum_size = Vector2(0, REC_ROW_H if wide else REC_TILE_H)
-	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn.size_flags_stretch_ratio = 1.0
-	btn.focus_mode = Control.FOCUS_NONE
-	btn.clip_contents = true
-	btn.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
-	btn.tooltip_text = "%s - %s [%s]\n%s" % [ms.artist, ms.title, ms.version_name_at(diff).strip_edges(),
-		_rec_reason(it)]
-	UiTheme._attach_sounds(btn)
-	_style_row(btn, false)
-	btn.pressed.connect(_on_rec_picked.bind(ms, diff))
-	var hb := HBoxContainer.new()
-	hb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	hb.offset_left = 9
-	hb.offset_right = -12
-	hb.add_theme_constant_override("separation", 10)
-	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	btn.add_child(hb)
-	var cover := TextureRect.new()
-	cover.texture = ms.thumb_texture()
-	cover.custom_minimum_size = Vector2(REC_COVER, REC_COVER)
-	cover.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	cover.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	cover.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	cover.material = _rec_cover_mat
-	cover.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	hb.add_child(cover)
-	var tb := VBoxContainer.new()
-	tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	tb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	tb.add_theme_constant_override("separation", 1 if wide else 0)
-	tb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	hb.add_child(tb)
-	var reason := _rec_reason(it)
-	var push := rec_level(_rec, _play_mode) == Recommender.LEVEL_PUSH \
-			and not bool(_rec_res.get("starter", false))
-	var reason_col := COL_ACCENT if push else UiTheme.ACCENT2
-	var stars_txt := _stars_text(float(it.stars))
-	var ver := ms.version_name_at(diff).strip_edges()
-	if wide:
-		_rec_label(tb, "%s - %s" % [ms.artist, ms.title], 15, COL_TEXT)
-		_rec_label(tb, ver, 12, COL_DIM)
-		var right := VBoxContainer.new()
-		right.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		right.add_theme_constant_override("separation", 1)
-		right.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		hb.add_child(right)
-		var st := _rec_label(right, stars_txt, 15, COL_TEXT)
-		st.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		st.clip_text = false
-		st.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
-		var rs := _rec_label(right, reason, 11, reason_col)
-		rs.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		rs.clip_text = false
-		rs.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
-	else:
-		# Kachel: Titel + Sterne, darunter der Grund auf bis zu zwei Zeilen.
-		var top := HBoxContainer.new()
-		top.add_theme_constant_override("separation", 6)
-		top.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		tb.add_child(top)
-		var tl := _rec_label(top, ms.title, 13, COL_TEXT)
-		tl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var sl := _rec_label(top, stars_txt, 11, Color(0.78, 0.80, 0.88))
-		sl.clip_text = false
-		sl.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
-		sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		var rl := _rec_label(tb, _rec_reason_short(it), 11, reason_col)
-		rl.clip_text = false
-		rl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		rl.max_lines_visible = 2
-		rl.add_theme_constant_override("line_spacing", 0)
-	_rec_rows.append({"btn": btn, "ms": ms, "diff": diff})
-	return btn
 
 
 func _rec_label(parent: Node, text: String, size: int, col: Color) -> Label:
@@ -7727,46 +7501,3 @@ func _rec_label(parent: Node, text: String, size: int, col: Color) -> Label:
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(l)
 	return l
-
-
-## Grund kurz: Push behaelt den Recommender-Text ("+14 pp, would be top 3"),
-## Easy/Challenge zeigen nur die erwartete Genauigkeit.
-func _rec_reason(it: Dictionary) -> String:
-	var base := str(it.reason)
-	if not (bool(_rec_res.get("starter", false)) or float(it.acc) < 0.0 \
-			or rec_level(_rec, _play_mode) == Recommender.LEVEL_PUSH):
-		base = tr("expected %d %%") % roundi(float(it.acc) * 100.0)
-	return rec_join_reason(base, str(it.get("style", "")))
-
-
-## Grund fuer die schmale Kachel: "89 %  ·  fits: 180 BPM, Streams" statt
-## "expected 89 %  ·  fits: ...".
-func _rec_reason_short(it: Dictionary) -> String:
-	var style := str(it.get("style", ""))
-	if style == "" or bool(_rec_res.get("starter", false)) or float(it.acc) < 0.0 \
-			or rec_level(_rec, _play_mode) == Recommender.LEVEL_PUSH:
-		return _rec_reason(it)
-	return "%d %%  ·  %s" % [roundi(float(it.acc) * 100.0), style]
-
-
-## Grund + Stil-Grund ("expected 89 %  ·  fits: 180 BPM, Jumpstream").
-static func rec_join_reason(base: String, style: String) -> String:
-	if style == "":
-		return base
-	return style if base == "" else "%s  ·  %s" % [base, style]
-
-
-func _on_rec_picked(ms: MapSet, diff: int) -> void:
-	if _selected_set == ms and _selected_diff == diff:
-		_on_play_pressed()
-		return
-	_select_set(ms, diff)
-	if _filtered.has(ms):
-		_scroll_to_selected()
-
-
-func _recs_mark_selected() -> void:
-	for r in _rec_rows:
-		if is_instance_valid(r.btn):
-			_style_row(r.btn as Button,
-				r.ms == _selected_set and int(r.diff) == _selected_diff)

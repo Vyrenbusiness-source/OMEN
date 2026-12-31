@@ -1,11 +1,10 @@
 # Song recommendations (Recommender)
 
 `scripts/library/recommender.gd` (`class_name Recommender`) suggests songs for
-both modes: mania and trace. Pure logic,
-static and deterministic. UI: the "For you" block in the song browser
-(`scripts/song_select.gd`), level chips Easy / Challenge / Push per mode, can be hidden. Optional.
-The block shows the player's style profile, a short reason per suggestion, pages
-("Show more") and a group "Online" with maps that are not downloaded yet.
+Mania and Trace. The "For you" tab in `scripts/song_select.gd` recommends only
+songs the player has not downloaded. Local maps and scores inform the level and
+style profile. Easy, Challenge and Push are stored per mode. Players with fewer
+than five runs get Easy suggestions until there is enough history.
 
 ## Levels
 
@@ -13,10 +12,9 @@ The block shows the player's style profile, a short reason per suggestion, pages
 |---|---|---|
 | Easy | P-1.3 .. P-0.3 (always reaches down to 1 star) | P-0.6 |
 | Challenge (default) | P .. P+0.6 | P+0.3 |
-| Push | P+0.4 .. P+1.3, only maps that would enter the own top 10 | biggest gain |
+| Push | P+0.4 .. P+1.3 | P+0.6 |
 
-If no map would enter the top 10, Push shows the next step at P+0.6 with the
-reason "A step up: about N % expected".
+Online searches allow an extra 0.15 stars on either side of the range.
 
 ## Skill per mode
 
@@ -54,58 +52,33 @@ Needs 5 played maps with features.
 
 Note data and tags are read in the background and cached in `user://rec_style.cfg`.
 
-**Visible**: a line above the suggestions shows `Recommender.profile_text`, at most
-5 parts: "Your style: Jumpstream, 170-190 BPM, ★ 2.4-3.1, Electronic" (de: "Dein
-Stil: ..."). Its tooltip lists every part; the head shows the level.
-
-**Bonus**: a matching map gets a bonus worth up to 0.3 stars of distance (Push:
-+30 % gain). Parts: patterns 0.35, artist 0.2, genre/language 0.15, BPM 0.15,
-length 0.15, mapper 0.1, tags 0.1, SV 0.1; missing features do not count.
-
-**Reason**: every suggestion shows the expected accuracy (Push: the gain) and, from a
-match of 0.45, what fits: "fits: 180 BPM, Jumpstream, like Night Drive" (de: "passt:
-..."). At most two features plus one example map of the same pattern.
-
-## Variety
-
-- At most 2 maps per set and per artist.
-- Novelty: a suggestion that was shown but not played loses 0.12 stars of distance
-  per day shown (at most 4 times; Push: 8 % gain each). Counts live in
-  `user://rec_seen.cfg`, expire after 21 days and reset when the map is played.
-- "Show more" pages through up to 6 pages (`page_slice`). All pages come from the same
-  background run, so paging does not stutter.
+The header shows the estimated level. The style line shows up to six profile
+features, with the full list in a tooltip.
 
 ## Online suggestions
 
-Maps that are not in the library, as their own group "Online" under the local ones.
+- `online_query` uses the target range and favourite genre, falling back to
+  `4k` for searches without a genre. For Trace it adjusts the range by the
+  median difference between osu! and mode stars on local maps.
+- `OnlineBrowser.quiet_search` uses the same mirrors as the Online tab.
+  Results are cached for 12 hours in `user://rec_online.cfg`. If fewer than
+  eight suggestions remain, the browser requests a second page when available.
+  Failed requests pause for 10 minutes.
+- `rec_unowned` checks each result against local set IDs and normalized artist
+  and title before ranking and paging. The same check runs after downloads and
+  imports, including when the mirror results came from cache. If there are no
+  matches, the tab shows an empty or offline message.
+- `online_rank` picks the closest eligible difficulty per set, rewards style
+  matches and popularity, and favours different artists. The novelty penalty
+  uses `user://rec_seen.cfg` and expires after 21 days.
+- "Show more" cycles through up to six pages of eight songs. Each row shows
+  cover art, title, artist, mapper, stars, BPM and a reason. Click the row to
+  preview or "Get" to download and select the song.
 
-- Query (`online_query`): osu!mania for both modes; star range of the
-  level; the favourite genre as search text. The mirror only knows osu! stars, so
-  other modes shift the range by the median difference between osu! stars and mode
-  stars of the player's own maps.
-- Request: `OnlineBrowser.quiet_search`, the same mirrors and fallback chain as the
-  online tab (osu.direct sorted by plays, catboy, osu.direct). One request per query,
-  cached 12 h in `user://rec_online.cfg`; a second page only if fewer than 3
-  suggestions remain; after a failure 10 minutes pause. Without internet the group is
-  simply missing, no error text.
-- Ranking (`online_rank`): closest difficulty to the level target, style bonus,
-  a little popularity, novelty, one map per artist. Owned sets are removed.
-- Card (2 per page): cover, title, stars, BPM, reason. Click plays the preview, "Get"
-  downloads through the online browser; the map is selected as soon as it is installed.
+## Local ranking API
 
-## Suggestions
-
-    Recommender.suggest(mode, level, candidates, n = 5, runs = [], now = 0, taste = {}, seen = {})
-    Recommender.page_slice(items, page, per_page)
-    Recommender.runs_from_store(mode, stars_of)   # runs from ScoreStore
-
-Run: `{set, diff, stars, accuracy, pp, failed, unranked, grade, date}`.
-Candidate: `{set, diff, stars, osu_mode (3 = 4K, 0 = standard), max_pp?, last_played?,
-best_grade?, artist?, title?, mapper?, genre?, language?, tags?, bpm?, length?, style?, sv?}`.
-Result: `[{set, diff, stars, expected_acc, expected_perf, reason, style_reason}]`, best first.
-
-Filters: not played in the last 24 h, no SS, playable diffs only (mania: 4K to 7K;
-trace: 4K), unknown stars skipped.
+`Recommender.suggest` still supports ranking local candidates for other callers.
+The "For you" tab uses `Recommender.online_rank` for all levels.
 
 ## Limits
 
@@ -118,11 +91,12 @@ trace: 4K), unknown stars skipped.
 
 ## Example
 
-Mania player, about 440 pp, mostly 2.7-star maps at rank B-A: level about 2.5.
-Easy about 1.9 stars (~94 %), Challenge about 2.8 stars (~88 %), Push 2.9-3.1 stars
-with reasons like "+7 pp, would be top 7". A 4.7-star map is never suggested.
+For a Mania player at 2.5 stars the targets are 1.9 stars for Easy,
+2.8 for Challenge and 3.1 for Push.
 
 ## Tests
+
+`tests/run_browser_filter_tests.gd` checks ownership, paging, downloads and cache reuse.
 
 `tests/run_recommender_tests.gd` (synthetic profiles for both modes: beginner, mid, pro, under 5 runs, only fails, 1000 runs; an anonymized real profile; Push; style; filters; determinism;
 style profile, reasons, paging, novelty, online candidates and cache with fake data, no network):
