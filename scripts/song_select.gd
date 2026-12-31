@@ -12,12 +12,12 @@ const COL_CARD := Color(0.08, 0.08, 0.11, 0.94)
 const COL_CARD_SEL := Color(0.13, 0.13, 0.18, 0.98)
 const COL_ACCENT := UiTheme.ACCENT
 const COL_TEXT := UiTheme.TEXT
-const COL_DIM := UiTheme.DIM
+const COL_DIM := Color("#b2adb0")
 # Raster: 24 px Aussenrand, rechte Spalte (Toolbar, Filter, Liste) gleich breit.
 const M := 24
-const INFO_X := 48   # linker Rand der Info-Spalte (ohne Kasten)
+const INFO_X := 36
 const INFO_W := 400
-const RIGHT_W := 720
+const RIGHT_W := 672
 const HEAD_Y := 24
 const HEAD_H := 40
 const FILTER_Y := 76
@@ -41,16 +41,22 @@ var _selected_diff := 0
 var _bg: TextureRect
 var _cover: TextureRect
 var _stage: Control
+var _browser_page: Control
 var _stage_shadow: Panel
+var _art_set: MapSet
+var _selected_art: Texture2D
+var _art_cache := {}  # MapSet -> Original und separater Blur, zuletzt drei Songs
+var _art_task := -1
+var _hover_row: Control
+var _hover_due := 0
+var _browser_oversampling := 0.0
 var _stage_mask: Panel
 var _stage_viz: AudioVisualizer
 var _title_label: Label
 var _artist_label: Label
 var _mapper_label: Label
 var _diff_label: Label
-var _stats_label: Label
 var _star_label: Label
-var _best_label: Label
 var _lb_box: VBoxContainer
 var _lb_scroll: ScrollContainer
 var _search: LineEdit
@@ -58,9 +64,6 @@ var _count_label: Label
 # Bass-Reaktion der Vorschau (dezent): Onset gegen gleitenden Mittelwert.
 var _pulse_card: Control = null
 var _play_btn: Button
-# Glow der ausgewaehlten Karte: dieselbe StyleBox wird pro Frame nur
-# skalar angepasst (keine Allokation).
-var _sel_box: StyleBoxFlat = null
 # Info-Panel: BPM/Laenge-Chips, Diff-Farbbalken, Vorschau-Fortschritt.
 var _bpm_label: Label
 var _len_label: Label
@@ -79,7 +82,7 @@ var _preview_len := 0.0
 var _bpm_cache: Dictionary = {}
 # Weiches Scrollen der Liste beim Kartenwechsel.
 const CARD_H := 76.0
-const CARD_RADIUS := 3
+const CARD_RADIUS := 7
 var _frame_idle: StyleBoxFlat
 var _frame_hover: StyleBoxFlat
 var _frame_sel: StyleBoxFlat
@@ -141,22 +144,19 @@ var _perf_select_t := 0
 # erst wenn die Auswahl PREPARE_DELAY_MS stabil ist (schnelles Scrollen
 # startet keine Task-Lawine). Full-Res-Cover kommt danach aus dem Cache.
 const PREPARE_DELAY_MS := 350
-## Entprellung fuer Hintergrundbild und .osu-Details beim Durchwechseln.
+## Entprellung fuer .osu-Details beim Durchwechseln.
 const DETAIL_DELAY_MS := 140
 ## Zielhelligkeit des Hintergrundbilds (mittlere Luminanz nach Abdunkeln).
-const BG_TARGET_LUM := 0.20
+const BG_TARGET_LUM := 0.36
 var _detail_due := 0
 var _bg_next: TextureRect
 var _bg_tween: Tween
-var _bg_gen := 0
-var _stage_aspect := 16.0 / 9.0
 var _board_gen := 0
-var _bg_dim := 0.30
+var _bg_dim := 0.62
 var _detail_tasks: Array[int] = []
 var _hp_cache: Dictionary = {}
 const THUMB_BUDGET_USEC := 4000
 var _prep_due := 0
-var _bg_wait_set: MapSet = null
 # Gameplay-Szenen + ihre schweren Assets im Hintergrund vorladen
 # (ResourceLoader-Threads): SPIELEN wechselt dann per change_scene_to_packed,
 # ohne mania_3d.gd erst zu kompilieren und die Stationen zu laden. Statisch
@@ -796,48 +796,76 @@ func _build_ui() -> void:
 
 	var overlay := ColorRect.new()
 	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	overlay.color = Color(UiTheme.BG.r, UiTheme.BG.g, UiTheme.BG.b, 0.38)
+	overlay.color = Color("#0c0c11", 0.31)
 	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(overlay)
-	# Drei ruhige Verlaeufe statt Panels: links (Info), rechts (Liste), oben (Kopf).
-	var bg0 := Color(UiTheme.BG, 0.0)
-	var gl := _grad_rect(Color(UiTheme.BG, 0.80), bg0, false)
+	# Nur an den Textraendern abdunkeln, in der Mitte bleibt der Blur sichtbar.
+	var bg0 := Color("#0c0c13", 0.0)
+	var gl := _grad_rect(Color("#0c0c13", 0.63), bg0, false)
 	gl.anchor_bottom = 1.0
-	gl.anchor_right = 0.40
+	gl.anchor_right = 0.52
 	add_child(gl)
-	var gr := _grad_rect(bg0, Color(UiTheme.BG, 0.70), false)
-	gr.anchor_left = 0.58
+	var gr := _grad_rect(bg0, Color("#0c0c13", 0.41), false)
+	gr.anchor_left = 0.48
 	gr.anchor_right = 1.0
 	gr.anchor_bottom = 1.0
 	add_child(gr)
-	var gt := _grad_rect(Color(UiTheme.BG, 0.45), bg0, true)
+	var gt := _grad_rect(Color("#0d0e16", 0.61), bg0, true)
 	gt.anchor_right = 1.0
-	gt.offset_bottom = 96
+	gt.anchor_bottom = 0.34
 	add_child(gt)
+	var bottom := _grad_rect(bg0, Color("#09090e", 0.59), true)
+	bottom.anchor_right = 1.0
+	bottom.anchor_top = 0.31
+	bottom.anchor_bottom = 1.0
+	add_child(bottom)
 
+	# Nur die Browser-Flaeche skalieren. Dialoge behalten ihre eigenen Masse.
+	_browser_page = Control.new()
+	_browser_page.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_browser_page)
+	_browser_oversampling = get_viewport().oversampling_override
+	resized.connect(_fit_browser)
+	_fit_browser()
 	_init_card_styles()
 	_build_header()
 	_build_info_panel()
 	_build_stage()
 	_build_list()
-	move_child(_rec_view, -1)
-	move_child(_filter_pop, -1)
+	_browser_page.move_child(_rec_view, -1)
+	_browser_page.move_child(_filter_pop, -1)
 	_update_list_top()
 
 
+func _fit_browser() -> void:
+	if size.x <= 0.0 or size.y <= 0.0:
+		return
+	# Bei ueblichen Desktop-Groessen bleibt die Schrift in nativer Aufloesung.
+	var fit := minf(size.x / 1600.0, size.y / 900.0)
+	var factor := fit if fit < 1.0 else maxf(1.0, minf(size.x / 1920.0, size.y / 1080.0))
+	_browser_page.size = Vector2(minf(size.x / factor, 1920.0), size.y / factor)
+	_browser_page.scale = Vector2.ONE * factor
+	_browser_page.position.x = roundf((size.x - _browser_page.size.x * factor) * 0.5)
+	get_viewport().oversampling_override = maxf(2.0 if factor < 1.0 else factor, _browser_oversampling)
+	_layout_info()
+
+
 func _build_header() -> void:
-	# Profil-Ecke links oben: Name + pp in einer Zeile, Zahnrad daneben.
 	# Profil-Ecke links oben: Avatar rund, Name, pp gedimmt; Zahnrad + Import als Text.
 	var left := HBoxContainer.new()
 	left.position = Vector2(INFO_X, HEAD_Y)
 	left.custom_minimum_size = Vector2(0, HEAD_H)
 	left.add_theme_constant_override("separation", 12)
-	add_child(left)
+	_browser_page.add_child(left)
 	var avatar := _online_avatar(Settings.profile_name, 32)
 	left.add_child(avatar)
 	var profile := Label.new()
 	profile.text = Settings.profile_name
 	profile.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	profile.add_theme_font_override("font", UiTheme.grade_font())
+	profile.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	profile.clip_text = true
+	profile.custom_minimum_size.x = minf(170.0, UiTheme.grade_font().get_string_size(profile.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x + 2.0)
 	profile.add_theme_font_size_override("font_size", 16)
 	profile.add_theme_color_override("font_color", COL_TEXT)
 	left.add_child(profile)
@@ -845,10 +873,10 @@ func _build_header() -> void:
 	sub.text = UiTheme.fmt_pp(ScoreStore.profile_pp())
 	sub.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	sub.add_theme_font_size_override("font_size", 13)
-	sub.add_theme_color_override("font_color", COL_DIM)
+	sub.add_theme_color_override("font_color", COL_ACCENT.lightened(0.18))
 	left.add_child(sub)
 	var lgap := Control.new()
-	lgap.custom_minimum_size = Vector2(12, 0)
+	lgap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	left.add_child(lgap)
 
 	var gear := Button.new()
@@ -861,8 +889,8 @@ func _build_header() -> void:
 	# Rechte Spalte: Reiter + Suche. Gleiche Kanten wie Filter und Liste.
 	var top_right := HBoxContainer.new()
 	_place_right(top_right, HEAD_Y, HEAD_H)
-	top_right.add_theme_constant_override("separation", 16)
-	add_child(top_right)
+	top_right.add_theme_constant_override("separation", 13)
+	_browser_page.add_child(top_right)
 
 	_tab_downloaded = _make_toggle("Heruntergeladen", 16)
 	_tab_downloaded.pressed.connect(func(): _set_collection_mode(false))
@@ -892,6 +920,8 @@ func _build_header() -> void:
 	_text_btn(_import_btn, 15)
 	_import_btn.pressed.connect(_open_import_panel)
 	left.add_child(_import_btn)
+	left.custom_minimum_size.x = _info_w()
+	_browser_page.resized.connect(func(): left.custom_minimum_size.x = _info_w())
 
 	# Filter-Reihen stehen in einem Stapel: wird eine Reihe hoeher oder kommt eine
 	# dazu (Sammlungen), rutscht die Liste mit.
@@ -899,7 +929,7 @@ func _build_header() -> void:
 	_place_right(_filter_stack, FILTER_Y, 0.0)
 	_filter_stack.add_theme_constant_override("separation", 8)
 	_filter_stack.minimum_size_changed.connect(_update_list_top)
-	add_child(_filter_stack)
+	_browser_page.add_child(_filter_stack)
 
 	# Sortier-Reihe (osu!-Vorbild): Anzahl links, Sortierung + Gruppierung rechts.
 	var sort_row := HBoxContainer.new()
@@ -910,7 +940,8 @@ func _build_header() -> void:
 	_count_label = Label.new()
 	_count_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_count_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_count_label.add_theme_font_size_override("font_size", 13)
+	_count_label.add_theme_font_override("font", UiTheme.heading_font(3))
+	_count_label.add_theme_font_size_override("font_size", 15)
 	_count_label.add_theme_color_override("font_color", COL_DIM)
 	sort_row.add_child(_count_label)
 	sort_row.add_child(_select_caption(tr("Sortieren") + ":"))
@@ -952,7 +983,7 @@ func _build_header() -> void:
 	_filter_pop.add_theme_stylebox_override("panel", fp_sb)
 	_filter_pop.visible = false
 	_place_right(_filter_pop, FILTER_Y + FILTER_H + 6, 0.0)
-	add_child(_filter_pop)
+	_browser_page.add_child(_filter_pop)
 	_filter_pop_box = VBoxContainer.new()
 	_filter_pop_box.add_theme_constant_override("separation", 8)
 	_filter_pop.add_child(_filter_pop_box)
@@ -1045,7 +1076,7 @@ func _build_header() -> void:
 	_filter_stack.add_child(_chips_row)
 	_build_recs()
 
-	# Suchfeld ohne Kasten: nur 1 px Linie unten, keine Lupe.
+	# Die Lupe und der Fokusrahmen bleiben auch vor bunten Covern lesbar.
 	_search = LineEdit.new()
 	_search.placeholder_text = tr("Type to search")
 	_search.clear_button_enabled = true
@@ -1053,10 +1084,26 @@ func _build_header() -> void:
 	_search.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_search.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_search.add_theme_font_size_override("font_size", 15)
-	_search.add_theme_color_override("font_placeholder_color", Color(COL_DIM, 0.8))
-	_search.add_theme_stylebox_override("normal", _underline_box())
-	_search.add_theme_stylebox_override("focus", _underline_box(true))
-	_search.add_theme_stylebox_override("read_only", _underline_box())
+	_search.add_theme_color_override("font_placeholder_color", Color("#b0abb0"))
+	_search.add_theme_color_override("font_color", Color.WHITE)
+	_search.add_theme_color_override("caret_color", COL_ACCENT)
+	for state in ["normal", "focus", "read_only"]:
+		var field := UiTheme.solid_box(Color("#24242b", 0.88))
+		field.set_border_width_all(1)
+		field.border_color = COL_ACCENT if state == "focus" else Color(1, 1, 1, 0.12)
+		field.content_margin_left = 36
+		field.content_margin_right = 10
+		field.content_margin_top = 7
+		field.content_margin_bottom = 7
+		_search.add_theme_stylebox_override(state, field)
+	var lens := Control.new()
+	lens.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lens.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
+	lens.offset_left = 17
+	lens.draw.connect(func():
+		lens.draw_arc(Vector2(0, -1), 5.5, 0, TAU, 28, COL_DIM, 1.65, true)
+		lens.draw_line(Vector2(4, 3), Vector2(9, 8), COL_DIM, 1.8, true))
+	_search.add_child(lens)
 	_search.text_changed.connect(_refresh_filter)
 	top_right.add_child(_search)
 
@@ -1136,19 +1183,6 @@ func _toggle_box(active: bool, _radius: int = 0, _hover: bool = false) -> StyleB
 	return sb
 
 
-## Unterstrichenes Feld (Suche, Auswahl): nur 1 px Linie unten.
-func _underline_box(focus: bool = false) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0, 0, 0, 0)
-	sb.border_width_bottom = 1
-	sb.border_color = Color(COL_ACCENT, 0.8) if focus else ROW_LINE
-	sb.content_margin_left = 0
-	sb.content_margin_right = 4
-	sb.content_margin_top = 4
-	sb.content_margin_bottom = 4
-	return sb
-
-
 func _make_toggle(text: String, font_size: int, radius: int = 10) -> Button:
 	var b := Button.new()
 	b.text = text
@@ -1167,7 +1201,7 @@ func _apply_toggle(b: Button, active: bool, accent_text: bool = false) -> void:
 	for st in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
 		b.add_theme_stylebox_override(st, n)
 	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	var fg := (COL_ACCENT if accent_text else COL_TEXT) if active else COL_DIM
+	var fg := (COL_ACCENT if accent_text else Color("#ffcf88")) if active else COL_DIM
 	for fc in ["font_color", "font_pressed_color", "font_focus_color"]:
 		b.add_theme_color_override(fc, fg)
 	b.add_theme_color_override("font_hover_color", fg if active else COL_TEXT)
@@ -1288,8 +1322,7 @@ func _grad_rect(from: Color, to: Color, vertical: bool) -> TextureRect:
 	return r
 
 
-## Kartenkurve der Liste: x-Einzug = 44 px * d^2, d = Abstand der Kartenmitte
-## von der Listenmitte (0..1). Eine glatte Kurve, keine Ausnahme.
+## Abstand von der Listenmitte als quadratische Kurve fuer die Randabblendung.
 static func curve_indent(d: float) -> float:
 	var c := clampf(absf(d), 0.0, 1.0)
 	return CURVE_PX * c * c
@@ -1336,37 +1369,40 @@ func _build_info_panel() -> void:
 	# Kein Kasten: der Inhalt steht direkt auf dem linken Verlauf (Plakat).
 	var panel := PanelContainer.new()
 	panel.offset_left = INFO_X
-	panel.offset_top = HEAD_Y + HEAD_H + M
+	panel.offset_top = HEAD_Y + HEAD_H + 48
 	panel.offset_bottom = panel.offset_top + 400.0
 	panel.offset_right = INFO_X + INFO_W
 	panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
-	add_child(panel)
+	_browser_page.add_child(panel)
 	_info_panel = panel
-	resized.connect(_layout_info)
 
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 8)
 	panel.add_child(vb)
 	vb.minimum_size_changed.connect(func(): _fit_info.call_deferred())
 
-	_title_label = _add_label(vb, "", 48, COL_TEXT)
-	_title_label.add_theme_font_override("font", UiTheme.heading_font(1))
-	_title_label.add_theme_constant_override("line_spacing", -6)
-	_title_label.mouse_filter = Control.MOUSE_FILTER_PASS  # Tooltip mit dem vollen Titel
-	# Bis zwei Zeilen, dann kuerzen.
-	_title_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_title_label = _add_label(vb, "", 38, Color("#fffaf3"))
+	_title_label.add_theme_font_override("font", UiTheme.grade_font())
+	_title_label.add_theme_constant_override("line_spacing", -2)
+	_title_label.mouse_filter = Control.MOUSE_FILTER_PASS
 	_title_label.max_lines_visible = 2
-	_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	var by := VBoxContainer.new()
-	by.add_theme_constant_override("separation", 0)
+	_title_label.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	_title_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.58))
+	_title_label.add_theme_constant_override("shadow_offset_y", 2)
+	var by := HBoxContainer.new()
+	by.add_theme_constant_override("separation", 12)
 	vb.add_child(by)
-	_artist_label = _add_label(by, "", 20, COL_TEXT)
-	_mapper_label = _add_label(by, "", 13, COL_DIM)
+	_artist_label = _add_label(by, "", 17, Color("#f8f3ed"))
+	_mapper_label = _add_label(by, "", 14, Color("#c4c0c4"))
 	for lbl in [_artist_label, _mapper_label]:
-		lbl.autowrap_mode = TextServer.AUTOWRAP_OFF  # Umbruch und Kuerzen schliessen sich aus
+		lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+		lbl.clip_text = true
 		lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_artist_label.mouse_filter = Control.MOUSE_FILTER_PASS
-	_info_gap(vb, 12)  # mit Trennung 8 = 20 px
+		lbl.mouse_filter = Control.MOUSE_FILTER_PASS
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_mapper_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_info_gap(vb, 17)
 
 	# Diff-Zeile: Sterne als Zahl in Sternfarbe links, daneben der Diff-Name.
 	var diff_row := HBoxContainer.new()
@@ -1386,7 +1422,7 @@ func _build_info_panel() -> void:
 	# Kennzahlen als ruhige Paare zwischen zwei Haarlinien.
 	vb.add_child(_rule_line())
 	var stats := HBoxContainer.new()
-	stats.add_theme_constant_override("separation", 24)
+	stats.add_theme_constant_override("separation", 12)
 	vb.add_child(stats)
 	_len_label = _stat_pair(stats, tr("Länge"))
 	_bpm_label = _stat_pair(stats, "BPM")
@@ -1395,38 +1431,46 @@ func _build_info_panel() -> void:
 	_od_val = _stat_pair(stats, "OD")
 	_hp_val = _stat_pair(stats, "HP")
 	vb.add_child(_rule_line())
-	_info_gap(vb, 4)  # mit Trennung 8 = 12 px mehr Luft vor "Max pp"
-	_stats_label = Label.new()  # nur noch fuer alte Aufrufer, nicht im Baum
-	_maxpp_label = _add_label(vb, "", 13, UiTheme.ACCENT2)
-	_maxpp_label.autowrap_mode = TextServer.AUTOWRAP_OFF
-	_maxpp_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 
-	# Modus Mania | Trace als Text-Reiter, Tutorial als Textknopf rechts.
+	# Modus und erreichbare Leistung in einer Zeile.
 	var mode_row := HBoxContainer.new()
 	mode_row.add_theme_constant_override("separation", 16)
 	vb.add_child(mode_row)
 	var sw := _build_mode_switch()
 	mode_row.add_child(sw)
-	var mode_fill := Control.new()
-	mode_fill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mode_row.add_child(mode_fill)
+	_maxpp_label = _add_label(mode_row, "", 14, UiTheme.ACCENT2.lightened(0.22))
+	_maxpp_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_maxpp_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_maxpp_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_maxpp_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_maxpp_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_tutorial_btn = Button.new()
 	_tutorial_btn.text = tr("Tutorial")
 	_text_btn(_tutorial_btn, 13)
 	_tutorial_btn.pressed.connect(_start_mode_tutorial)
 	mode_row.add_child(_tutorial_btn)
 	_apply_tutorial_btn()
-	_info_gap(vb, 28)  # 24 px mehr Luft zwischen Modus-Reitern und Play
 
-	# PLAY: kompakter Bernstein-Knopf, daneben "Mods" und "More" als Text.
+	# Play nimmt die freie Breite neben den beiden Aktionen ein.
+	_info_gap(vb, 2)
 	var play := Button.new()
 	play.text = tr("Spielen")
-	play.custom_minimum_size = Vector2(200, 52)
+	play.custom_minimum_size = Vector2(176, 50)
+	play.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	play.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	# Das Dreieck sitzt optisch zentriert mit der lokalisierten Beschriftung.
+	play.draw.connect(func():
+		var font := play.get_theme_font("font")
+		var w := font.get_string_size(play.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x
+		var p := Vector2(roundf((play.size.x - w) * 0.5) - 25.0, play.size.y * 0.5)
+		play.draw_colored_polygon(PackedVector2Array([p + Vector2(0, -7), p + Vector2(11, 0),
+				p + Vector2(0, 7)]), UiTheme.ON_ACCENT if not play.disabled else COL_DIM))
 	play.focus_mode = Control.FOCUS_NONE
 	play.add_theme_font_size_override("font_size", 20)
-	play.add_theme_font_override("font", UiTheme.heading_font(2))
+	play.add_theme_font_override("font", UiTheme.grade_font())
 	var pn := UiTheme.solid_box(UiTheme.primary_fill(), 0)
-	pn.set_corner_radius_all(4)
+	pn.set_corner_radius_all(6)
+	pn.content_margin_left = 22
 	var ph: StyleBoxFlat = pn.duplicate()
 	ph.bg_color = pn.bg_color.lightened(HOVER_LIFT)
 	var pp: StyleBoxFlat = pn.duplicate()
@@ -1444,7 +1488,7 @@ func _build_info_panel() -> void:
 	UiTheme._attach_sounds(play)
 	play.pressed.connect(_on_play_pressed)
 	var play_row := HBoxContainer.new()
-	play_row.add_theme_constant_override("separation", 16)
+	play_row.add_theme_constant_override("separation", 10)
 	vb.add_child(play_row)
 	play_row.add_child(play)
 	_play_btn = play
@@ -1467,6 +1511,14 @@ func _build_info_panel() -> void:
 	_more_btn.about_to_popup.connect(_fill_more_menu)
 	_more_btn.get_popup().id_pressed.connect(_on_more_item)
 	play_row.add_child(_more_btn)
+	for action in [_mods_btn, _more_btn]:
+		action.flat = false
+		action.custom_minimum_size.x = 94
+		action.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		for state in ["normal", "pressed", "hover"]:
+			var skin := UiTheme.solid_box(Color(1, 1, 1, 0.07 if state == "normal" else 0.14))
+			skin.set_content_margin_all(9)
+			action.add_theme_stylebox_override(state, skin)
 
 	# Aufgeklappt: Zeilen "Name ...... Schalter" in zwei Spalten, Linien statt Rahmen.
 	var mods_row := GridContainer.new()
@@ -1550,7 +1602,7 @@ func _build_info_panel() -> void:
 	act_holder.add_child(_marathon_btn)
 	_refresh_mods_line()
 
-	_info_gap(vb, 16)
+	_info_gap(vb, 6)
 
 	# TOP SCORES: Ueberschrift gesperrt, rechts Local | Online | Replay als Text-Reiter.
 	var lb_head := HBoxContainer.new()
@@ -1600,10 +1652,10 @@ func _build_info_panel() -> void:
 	_layout_info.call_deferred()
 
 
-## Linke Spalte: schmal (24 % der Fensterbreite, 420 bis 520 px), damit Bild und
-## Liste den Platz bekommen.
+## Der Platz neben der Bibliothek gehoert dem ausgewaehlten Song.
 func _info_w() -> float:
-	return clampf(size.x * 0.24, 420.0, 520.0)
+	var width := _browser_page.size.x if _browser_page != null else size.x
+	return clampf(roundf(width * 0.26), 416.0, 480.0)
 
 
 func _layout_info() -> void:
@@ -1612,6 +1664,7 @@ func _layout_info() -> void:
 	_info_panel.offset_right = INFO_X + _info_w()
 	if _stage != null:
 		_stage.offset_left = INFO_X + _info_w() + M
+	_layout_title()
 	_fit_info()
 
 
@@ -1630,7 +1683,7 @@ func _fit_info() -> void:
 		return
 	var rows := _lb_box.get_combined_minimum_size().y
 	var base := _info_panel.get_combined_minimum_size().y - _lb_scroll.custom_minimum_size.y
-	var avail := maxf(size.y - M - _info_panel.offset_top - base, 0.0)
+	var avail := maxf(_browser_page.size.y - M - _info_panel.offset_top - base, 0.0)
 	var want := clampf(rows, 0.0, avail)
 	if absf(_lb_scroll.custom_minimum_size.y - want) > 0.5:
 		_lb_scroll.custom_minimum_size.y = want
@@ -1640,13 +1693,14 @@ func _fit_info() -> void:
 ## Kennzahl als Paar: Beschriftung klein und ruhig, Wert darunter.
 func _stat_pair(parent: Control, caption: String) -> Label:
 	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 0)
+	col.add_theme_constant_override("separation", 2)
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	parent.add_child(col)
 	var cap := _caps_label(caption.to_upper(), 11)
 	col.add_child(cap)
 	var val := Label.new()
-	val.add_theme_font_override("font", _num_font())  # gleich breite Ziffern
-	val.add_theme_font_size_override("font_size", 17)
+	val.add_theme_font_override("font", UiTheme.heading_font(1))
+	val.add_theme_font_size_override("font_size", 19)
 	val.add_theme_color_override("font_color", COL_TEXT)
 	col.add_child(val)
 	return val
@@ -1660,6 +1714,9 @@ func _refresh_mods_line() -> void:
 	var codes := _current_mods_codes()
 	var on := not codes.is_empty()
 	_mods_btn.text = "  ".join(codes) if on else tr("Mods")
+	if codes.size() > 2:
+		_mods_btn.text = tr("Mods") + " (%d)" % codes.size()
+	_mods_btn.tooltip_text = "  ".join(codes) if on else tr("Mods auf- und zuklappen (Esc klappt zu)")
 	_mods_btn.icon = _rec_fold_icon(_mods_fold.visible)
 	_text_btn_color(_mods_btn, COL_ACCENT if on else COL_DIM)
 
@@ -1687,6 +1744,7 @@ func _set_mods_open(open: bool) -> void:
 		return
 	_mods_fold.visible = open
 	_refresh_mods_line()
+	_layout_info()
 
 
 func _fill_more_menu() -> void:
@@ -1720,7 +1778,7 @@ func _build_stage() -> void:
 	_stage.offset_top = HEAD_Y + HEAD_H + M
 	_stage.offset_bottom = -M
 	_stage.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(_stage)
+	_browser_page.add_child(_stage)
 
 	_stage_shadow = Panel.new()
 	var sh := StyleBoxFlat.new()
@@ -1746,7 +1804,8 @@ func _build_stage() -> void:
 	_cover = TextureRect.new()
 	_cover.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_cover.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_cover.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_cover.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_cover.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	_cover.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_stage_mask.add_child(_cover)
 	# Feiner Glasrand ueber dem Cover.
@@ -1761,7 +1820,7 @@ func _build_stage() -> void:
 	rim.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_stage_mask.add_child(rim)
 
-	# Vorschau-Fortschritt: duenne cyanfarbene Linie unter dem Cover.
+	# Vorschau-Fortschritt: duenne Linie unter dem Cover.
 	_progress_bg = Control.new()
 	_progress_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_stage.add_child(_progress_bg)
@@ -1795,8 +1854,9 @@ func _layout_stage() -> void:
 	# Strecken), darunter Vorschau-Linie und Spektrum. Dahinter liegt dasselbe Bild
 	# weich und abgedunkelt als Vollbild (_bg).
 	var avail := _stage.size
-	var aspect := _stage_aspect
-	var w := minf(avail.x - 2.0 * M, 620.0)
+	var tex := _cover.texture
+	var aspect := tex.get_size().aspect() if tex != null else 16.0 / 9.0
+	var w := minf(avail.x - M, 620.0)
 	var viz_h := 64.0
 	var gap := 18.0
 	var h := w / aspect
@@ -1804,25 +1864,34 @@ func _layout_stage() -> void:
 	if h > max_h:
 		h = max_h
 		w = h * aspect
-	var fits := w >= 240.0 or h >= 200.0
-	for c in _stage.get_children():
-		(c as CanvasItem).visible = fits
-	if not fits:
-		return
+	_stage_shadow.visible = tex != null
+	_stage_mask.visible = tex != null
+	w = roundf(w)
+	h = roundf(h)
 	var total := h + gap + 3.0 + gap + viz_h
 	# Optisch etwas ueber der Mitte: ruhiger Schwerpunkt.
-	var top := maxf((avail.y - total) * 0.42, 0.0)
-	var x := (avail.x - w) * 0.5
+	var top := roundf(maxf((avail.y - total) * 0.46, 0.0))
+	var x := roundf((avail.x - w) * 0.5)
 	_stage_shadow.position = Vector2(x, top)
 	_stage_shadow.size = Vector2(w, h)
 	_stage_mask.position = Vector2(x, top)
 	_stage_mask.size = Vector2(w, h)
-	var lw := maxf(w, 360.0)
+	var lw := maxf(w, minf(avail.x - M, 240.0))
 	var lx := (avail.x - lw) * 0.5
 	_progress_bg.position = Vector2(lx, top + h + gap)
 	_progress_bg.size = Vector2(lw, 2)
 	_stage_viz.position = Vector2(lx, top + h + gap + 3.0 + gap)
 	_stage_viz.size = Vector2(lw, viz_h)
+
+
+func _layout_title() -> void:
+	var font := _title_label.get_theme_font("font")
+	var title_size := 42
+	var width := font.get_string_size(_title_label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size).x
+	if width > _info_w():
+		title_size = clampi(floori(1.74 * _info_w() * title_size / width), 24, 40)
+	if _title_label.get_theme_font_size("font_size") != title_size:
+		_title_label.add_theme_font_size_override("font_size", title_size)
 
 
 func _info_chip(parent: Node) -> Label:
@@ -1864,14 +1933,13 @@ func _build_list() -> void:
 	_list_mask.anchor_right = 1.0
 	_list_mask.anchor_bottom = 1.0
 	_list_mask.offset_left = -M - RIGHT_W - LIST_PAD - CARD_SLIDE
-	_list_mask.offset_right = 0  # Karten buendig bis an den rechten Bildrand
+	_list_mask.offset_right = -M + 10
 	_list_mask.offset_top = LIST_TOP
 	_list_mask.offset_bottom = -(M - LIST_PAD)
 	_list_mask.resized.connect(_update_list_fade)
-	add_child(_list_mask)
+	_browser_page.add_child(_list_mask)
 
-	# Virtuelle Liste: nur sichtbare Zeilen sind Nodes (Pool), Karten laufen
-	# rechts aus dem Bild wie in osu!.
+	# Die virtuelle Liste erzeugt nur die sichtbaren Zeilen.
 	_view = Control.new()
 	_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_view.offset_right = 0
@@ -1947,14 +2015,13 @@ const ROW_UNPLAY := 3   # Sammlung: Map ohne Diff im Modus
 const SET_H := 84.0
 const DIFF_H := 46.0
 const GROUP_H := 40.0
-const ROW_GAP := 4.0
+const ROW_GAP := 6.0
 const LIST_TOP_PAD := 12.0
 const LIST_LEFT := 24.0      # linke Kante der Auswahl = Kante der Toolbar
-const CURVE_PX := 44.0       # Kurve: x-Einzug = 44 px * d^2 (curve_indent)
-const SET_IN := 0.0          # keine Ausnahme: alle Sets folgen nur der Kurve
+const CURVE_PX := 44.0       # Maximalwert von curve_indent
+const SET_IN := 0.0          # Set-Karten liegen auf einer gemeinsamen Kante
 const DIFF_IN := 28.0        # Diff-Zeilen fest eingerueckt unter ihrem Set
-const HOVER_OUT := 0.0       # nichts wackelt: Hover hellt nur auf
-const CARD_OVERHANG := 90.0  # Karten laufen rechts aus dem Bild
+const ROW_RIGHT := 10.0  # Abstand zum Scrollbalken
 const VBAR_W := 4
 const VBAR_SHOW_MS := 700    # Scrollbalken nur beim Scrollen sichtbar
 const WHEEL_STEP := 150.0
@@ -1971,7 +2038,6 @@ var _group_btn: OptionButton
 var _group_mode := 0
 var _frame_open: StyleBoxFlat
 var _empty_sb: StyleBoxEmpty
-var _shade_tex: GradientTexture2D
 var _e_ms: Array = []                  # Eintraege in Listen-Reihenfolge (MapSet)
 var _e_di := PackedInt32Array()        # -1 = Set, sonst eine Diff (Sortierung Schwierigkeit)
 var _e_g := PackedInt32Array()         # Gruppe des Eintrags
@@ -2129,7 +2195,7 @@ func _row_state(r: int) -> int:
 	return 2 if _r_di[r] == _selected_diff else 0
 
 
-func _row_indent(kind: int, state: int) -> float:
+func _row_indent(kind: int) -> float:
 	if kind == ROW_DIFF:
 		return DIFF_IN
 	return SET_IN
@@ -2169,7 +2235,7 @@ func _list_wheel(ev: InputEvent) -> bool:
 	return true
 
 
-## Pro Frame: weiches Scrollen, Hover-Gleiten, Cover-Auftraege, Vorschau.
+## Pro Frame: weiches Scrollen, Cover-Auftraege, Vorschau.
 func _list_step(delta: float) -> void:
 	if _preview_due > 0 and Time.get_ticks_msec() >= _preview_due:
 		_preview_due = 0
@@ -2189,12 +2255,9 @@ func _list_step(delta: float) -> void:
 		_list_dirty = true
 	if _vbar.visible and Time.get_ticks_msec() > _vbar_until:
 		_vbar.visible = false
-	for node in _live.values():
-		var target := HOVER_OUT if bool(node.get_meta("hover", false)) else 0.0
-		var hx := float(node.get_meta("hx", 0.0))
-		if hx != target:
-			node.set_meta("hx", move_toward(hx, target, delta * 100.0))
-			_list_dirty = true
+	if _hover_due > 0 and Time.get_ticks_msec() >= _hover_due:
+		_hover_due = 0
+		_refresh_art()
 	if _list_dirty:
 		var t := Time.get_ticks_usec()
 		_layout_list()
@@ -2271,7 +2334,9 @@ func _layout_list() -> void:
 			keep[id] = node
 			var st := _row_state(r)
 			var dc := (ry + h * 0.5 - mid) / half
-			var x := LIST_LEFT + curve_indent(dc) + _row_indent(kind, st) - float(node.get_meta("hx", 0.0))
+			var x := LIST_LEFT + _row_indent(kind)
+			# Textspalten stehen fest. Nur die Helligkeit nimmt zum Rand hin ab.
+			node.self_modulate.a = 1.0 - 0.18 * curve_indent(dc) / CURVE_PX
 			node.position = Vector2(roundf(x), roundf(ry - top))
 			_style_list_row(node, st)
 			if st == 2 or (st == 1 and _sel_node == null):
@@ -2308,7 +2373,6 @@ func _acquire(kind: int, r: int) -> Control:
 		node.visible = true
 	node.modulate = Color.WHITE
 	node.set_meta("hover", false)
-	node.set_meta("hx", 0.0)
 	node.set_meta("st", -1)
 	_bind_row(node, r)
 	return node
@@ -2317,6 +2381,8 @@ func _acquire(kind: int, r: int) -> Control:
 func _release(node: Control) -> void:
 	if not is_instance_valid(node):
 		return
+	if node == _hover_row:
+		_end_art_preview()
 	if node == _pulse_card:
 		_pulse_card = null
 	var kind := int(node.get_meta("kind", ROW_SET))
@@ -2377,37 +2443,34 @@ func _new_row_node(kind: int) -> Control:
 		return gc
 	var b := Button.new()
 	b.focus_mode = Control.FOCUS_NONE
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	b.clip_contents = true
 	for s in ["normal", "hover", "pressed", "focus", "disabled", "hover_pressed"]:
 		b.add_theme_stylebox_override(s, _empty_sb)
-	p.bg = ColorRect.new()
-	p.bg.color = Color(0, 0, 0, 0.55)
+	p.bg = Panel.new()
 	b.add_child(_full(p.bg))
 	if kind == ROW_SET:
 		p.cover = TextureRect.new()
 		p.cover.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		p.cover.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-		p.cover.modulate = Color(0.55, 0.55, 0.55)
-		b.add_child(_full(p.cover))
-		var shade := TextureRect.new()
-		shade.texture = _shade_tex
-		shade.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		shade.stretch_mode = TextureRect.STRETCH_SCALE
-		b.add_child(_full(shade))
-		p.shade = shade
+		p.cover.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		p.cover.position = Vector2(10, 8)
+		p.cover.size = Vector2(108, SET_H - 16)
+		b.add_child(p.cover)
 	p.strip = ColorRect.new()
 	p.strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	b.add_child(p.strip)
 	if kind == ROW_SET:
-		p.title = _row_label(22, COL_TEXT)
-		p.sub = _row_label(14, COL_TEXT.darkened(0.12))
-		p.line3 = _row_label(12, COL_DIM)
+		p.title = _row_label(21, COL_TEXT, true)
+		p.title.add_theme_font_override("font", UiTheme.grade_font())
+		p.sub = _row_label(14, Color("#d6d3d5"))
+		p.line3 = _row_label(13, COL_DIM)
 		p.stars = _row_label(20, COL_TEXT, true)
 		p.tags = _row_label(12, COL_DIM)
-		p.rank = _row_label(36, COL_TEXT, true)
+		p.rank = _row_label(31, COL_TEXT, true)
 	else:
-		p.title = _row_label(17, COL_TEXT)
-		p.sub = _row_label(12, COL_DIM)
+		p.title = _row_label(16, COL_TEXT)
+		p.sub = _row_label(13, COL_DIM)
 		p.stars = _row_label(17, COL_TEXT, true)
 		p.rank = _row_label(24, COL_TEXT, true)
 	for k in ["title", "sub", "line3", "stars", "tags", "rank"]:
@@ -2428,6 +2491,8 @@ func _new_row_node(kind: int) -> Control:
 		b.set_meta("hover", true)
 		_style_list_row(b, int(b.get_meta("state", 0))))
 	b.mouse_exited.connect(func():
+		if _hover_row == b:
+			_end_art_preview()
 		b.set_meta("hover", false)
 		_style_list_row(b, int(b.get_meta("state", 0))))
 	return b
@@ -2453,20 +2518,18 @@ func _bind_row(node: Control, r: int) -> void:
 			p.line.position = Vector2(0, GROUP_H - 4)
 			p.line.size = Vector2(vw, 1)
 		ROW_UNPLAY:
-			node.size = Vector2(vw - LIST_LEFT - SET_IN - CURVE_PX, SET_H)
+			node.size = Vector2(vw - LIST_LEFT - SET_IN - ROW_RIGHT, SET_H)
 		_:
 			_bind_card(node, p, kind, _e_ms[e], di, vw)
 
 
 func _bind_card(b: Control, p: Dictionary, kind: int, ms: MapSet, di: int, vw: float) -> void:
 	var h := _row_h(kind)
-	b.size = Vector2(vw + CARD_OVERHANG, h)
+	b.size = Vector2(vw - LIST_LEFT - _row_indent(kind) - ROW_RIGHT, h)
 	b.set_meta("ms", ms)
 	b.set_meta("di", di)
 	var sd := _sort_set(ms)
-	# Rechter Block sitzt so, dass er auch bei der weitesten Einrueckung sichtbar ist.
-	# Rechter Block sitzt so, dass er auch am Kurven-Ende (Einzug CURVE_PX) sichtbar bleibt.
-	var right := vw - LIST_LEFT - CURVE_PX - (SET_IN if kind == ROW_SET else DIFF_IN) - 16.0
+	var right := b.size.x - 12.0
 	var st: float
 	var rk: String
 	if di >= 0:
@@ -2478,37 +2541,38 @@ func _bind_card(b: Control, p: Dictionary, kind: int, ms: MapSet, di: int, vw: f
 	var sc := _star_color(st)
 	if kind != ROW_SET:
 		p.strip.color = sc  # Set-Karte: Bernstein-Strich nur bei Auswahl (_style_list_row)
-	p.strip.position = Vector2.ZERO
-	p.strip.size = Vector2(3, h)
-	p.stars.text = UiTheme.fmt_num(st, 2) if st >= 0.0 else "—"
+	p.strip.position = Vector2(0, 8)
+	p.strip.size = Vector2(3, h - 16)
+	p.stars.text = "★ " + UiTheme.fmt_num(st, 2) if st >= 0.0 else "—"
 	p.stars.add_theme_color_override("font_color", sc.lightened(0.1))
 	p.stars.tooltip_text = tr("Sterne")
 	p.rank.text = rk
 	p.rank.add_theme_color_override("font_color", GRADE_COLOR.get(rk.left(1), COL_TEXT))
-	var rank_w := 48.0 if kind == ROW_SET else 36.0
+	var rank_w := 48.0
 	p.rank.position = Vector2(right - rank_w, 0)
 	p.rank.size = Vector2(rank_w, h)
 	var block_w := 96.0
 	var block_x := right - rank_w - 12.0 - block_w
-	var text_w := block_x - 16.0 - 16.0
+	var text_x := 134.0 if kind == ROW_SET else 17.0
+	var text_w := block_x - text_x - 8.0
 	if kind == ROW_SET:
 		p.title.text = ms.title if ms.title != "" else ms.osz_path.get_file().get_basename()
 		if _bench_on:
 			_bench_titles += p.title.text + " | "
-		p.title.position = Vector2(16, 8)
-		p.title.size = Vector2(text_w, 30)
-		p.sub.text = "%s  //  %s" % [ms.artist, ms.creator]
-		p.sub.position = Vector2(16, 38)
-		p.sub.size = Vector2(text_w, 20)
+		p.title.position = Vector2(text_x, 9)
+		p.title.size = Vector2(text_w, 27)
+		p.sub.text = "   ·   ".join([ms.artist, ms.creator]) if ms.creator != "" else ms.artist
+		p.sub.position = Vector2(text_x, 34)
+		p.sub.size = Vector2(text_w, 21)
 		p.line3.text = (ms.version_name_at(di).strip_edges() if di >= 0 else _set_summary(sd))
 		p.line3.add_theme_color_override("font_color", sc.lightened(0.25) if di >= 0 else COL_DIM)
-		p.line3.position = Vector2(16, 58)
+		p.line3.position = Vector2(text_x, 56)
 		p.line3.size = Vector2(text_w, 18)
 		p.stars.position = Vector2(block_x, 16)
 		p.stars.size = Vector2(block_w, 28)
 		p.tags.text = _card_tags(ms, sd, di)
-		p.tags.position = Vector2(block_x - 40.0, 46)
-		p.tags.size = Vector2(block_w + 40.0, 18)
+		p.tags.position = Vector2(block_x, 46)
+		p.tags.size = Vector2(block_w, 18)
 		var path := ms.osz_path
 		if _cover_lru.has(path):
 			_cover_touch(path)
@@ -2520,11 +2584,11 @@ func _bind_card(b: Control, p: Dictionary, kind: int, ms: MapSet, di: int, vw: f
 	else:
 		var m := ms.meta_at(di)
 		p.title.text = ms.version_name_at(di).strip_edges()
-		p.title.position = Vector2(16, 4)
-		p.title.size = Vector2(text_w, 24)
+		p.title.position = Vector2(text_x, 3)
+		p.title.size = Vector2(text_w, 23)
 		p.sub.text = tr("%s Noten") % UiTheme.fmt_num(float(m.get("notes", 0)), 0)
-		p.sub.position = Vector2(16, 26)
-		p.sub.size = Vector2(text_w, 16)
+		p.sub.position = Vector2(text_x, 24)
+		p.sub.size = Vector2(text_w, 19)
 		p.stars.position = Vector2(block_x, 10)
 		p.stars.size = Vector2(block_w, 26)
 
@@ -2562,9 +2626,7 @@ func _card_tags(ms: MapSet, sd: Dictionary, di: int) -> String:
 	return "  ".join(bits)
 
 
-## Zustand ohne Rahmen (nur bei Wechsel gesetzt): Set-Karte = Cover-Helligkeit
-## (55 % / gewaehlt 100 %) + Bernstein-Strich links; Diff-Zeile = Flaeche
-## (Schwarz 55 %, gewaehlt Bernstein 16 % + Name weiss fett). Hover 6 % heller.
+## Wiederverwendete Zeilen teilen sich die vier Hintergruende.
 func _style_list_row(node: Control, state: int) -> void:
 	var hov := bool(node.get_meta("hover", false))
 	var key := state * 2 + (1 if hov else 0)
@@ -2580,24 +2642,21 @@ func _style_list_row(node: Control, state: int) -> void:
 	node.set_meta("cd", cd)
 	if not p.has("bg"):
 		return
-	var lift := HOVER_LIFT if hov else 0.0
+	var skin := _frame_idle
+	if state > 0:
+		skin = _frame_sel if state == 2 else _frame_open
+	elif hov:
+		skin = _frame_hover
+	(p.bg as Panel).add_theme_stylebox_override("panel", skin)
 	if p.has("cover"):
 		var sel := state > 0
-		# Nicht gewaehlt: nach eigener Cover-Helligkeit abgedunkelt (alle gleich dunkel),
-		# gewaehlt: volles Cover, Titel weiss und eine Stufe groesser.
-		var v := (1.0 if sel else cd) + lift
+		var v := 1.0 if sel or hov else lerpf(0.74, 0.95, cd)
 		(p.cover as CanvasItem).modulate = Color(v, v, v)
-		(p.bg as ColorRect).color = Color(lift, lift, lift, 0.55)
 		(p.strip as ColorRect).color = COL_ACCENT
 		(p.strip as CanvasItem).visible = sel
-		var st_t := p.title as Label
-		st_t.add_theme_font_size_override("font_size", 24 if sel else 22)
-		st_t.add_theme_color_override("font_color", Color(1, 1, 1) if sel else COL_TEXT)
+		var title := p.title as Label
+		title.add_theme_color_override("font_color", Color("#ffcf84") if sel else COL_TEXT)
 		return
-	var bg := Color(COL_ACCENT, 0.16) if state == 2 else Color(0, 0, 0, 0.55)
-	if hov:
-		bg = Color(bg.lightened(lift), bg.a + lift)
-	(p.bg as ColorRect).color = bg
 	var t := p.title as Label
 	if state == 2:
 		# Gleiche Schrift, nur kraeftiger: gleiche Hoehe und Grundlinie wie die anderen Zeilen.
@@ -2635,7 +2694,20 @@ func _on_row_pressed(node: Control) -> void:
 	_scroll_to_selected()
 
 
+## Erst nach kurzem Verweilen das Bild austauschen. Musik, Auswahl und
+## Daten bleiben beim aktiven Song. Scrollen alleine loest keine Vorschau aus.
+func _end_art_preview() -> void:
+	_hover_due = 0
+	_hover_row = null
+	_refresh_art()
+
+
 func _on_row_input(ev: InputEvent, node: Control) -> void:
+	if ev is InputEventMouseMotion and node != _hover_row and absf(_scroll_y - _scroll_goal) < 1:
+		var ms: MapSet = node.get_meta("ms", null)
+		if ms != null and ms != _selected_set and ms.background_file != "":
+			_hover_row = node
+			_hover_due = Time.get_ticks_msec() + 125
 	if _list_wheel(ev):
 		node.accept_event()
 		return
@@ -3736,11 +3808,6 @@ func _beat_react(delta: float) -> void:
 	if card != null and is_instance_valid(card):
 		var c := 1.0 + 0.05 * p
 		card.modulate = Color(c, c, c)
-	# Glow der Auswahl atmet mit dem Beat (nur Skalar auf bestehender StyleBox).
-	if _sel_box != null:
-		var gs := 10 + int(round(6.0 * p))
-		if _sel_box.shadow_size != gs:
-			_sel_box.shadow_size = gs
 	# SPIELEN: dezenter Beat-Puls (nur Helligkeit, kein Wackeln).
 	if _play_btn != null:
 		var pb := 1.0 + 0.08 * p
@@ -3819,11 +3886,6 @@ func _prepare_step() -> void:
 		var m := _selected_set.meta_at(_selected_diff)
 		GameSession.preload_selection(_selected_set.osz_path, str(m.get("audio_filename", "")),
 			_selected_set.background_file, _selected_set.version_name_at(_selected_diff))
-		_bg_wait_set = _selected_set
-	if _bg_wait_set != null and OszImporter.is_prepared(_bg_wait_set.osz_path):
-		var target := _bg_wait_set
-		_bg_wait_set = null
-		_load_fullres_bg(target)
 
 
 ## Liste neu aus _e_ms/_e_di aufbauen: nur Zeilen-Daten, sichtbare Nodes
@@ -3995,21 +4057,19 @@ func _update_info_panel() -> void:
 	_recs_mark_selected()
 	_bt("recs")
 	var m := _selected_set.meta_at(_selected_diff)
-	# Sofort das schnelle Thumbnail zeigen, das Full-Res-Cover einen Frame
-	# spaeter nachladen (Klicks fuehlen sich sofort an).
-	var quick: Texture2D = _cover_lru.get(_selected_set.osz_path) \
-			if _cover_lru.has(_selected_set.osz_path) else _selected_set.thumb_texture()
-	# Hintergrund, BPM/HP und Beat-Uhr entprellt im Worker (_start_detail_jobs):
-	# schnelles Durchwechseln kostet im Hauptthread nur Texte.
-	_cover.texture = quick
+	# Sofort das Original anfordern. Bei einem Diff-Wechsel bleibt es stehen.
+	_hover_row = null
+	_hover_due = 0
+	_refresh_art()
 	_detail_due = Time.get_ticks_msec() + DETAIL_DELAY_MS
 	_prep_due = Time.get_ticks_msec() + PREPARE_DELAY_MS
-	_bg_wait_set = null
 	_title_label.text = _selected_set.title
 	_title_label.tooltip_text = _selected_set.title
+	_layout_title()
 	_artist_label.text = _selected_set.artist
 	_artist_label.tooltip_text = _selected_set.artist
 	_mapper_label.text = tr("Map von %s") % _selected_set.creator
+	_mapper_label.tooltip_text = _mapper_label.text
 	var is_mania := int(m.get("mode", 0)) == 3
 	var keys := int(round(float(m.get("cs", 4.0))))
 	_diff_label.text = _selected_set.version_name_at(_selected_diff).strip_edges()
@@ -4152,20 +4212,15 @@ func _apply_card_highlight() -> void:
 
 
 func _init_card_styles() -> void:
-	_frame_idle = _frame_box(Color(1, 1, 1, 0.05), 1)
-	_frame_hover = _frame_box(Color(1, 1, 1, 0.24), 1)
-	_frame_sel = _frame_box(COL_ACCENT, 2)
-	_frame_open = _frame_box(Color(COL_ACCENT, 0.45), 1)
+	_frame_idle = _frame_box(Color(1, 1, 1, 0.055), 1)
+	_frame_idle.bg_color = Color("#16161e", 0.70)
+	_frame_hover = _frame_box(Color(1, 1, 1, 0.16), 1)
+	_frame_hover.bg_color = Color("#33333c", 0.90)
+	_frame_sel = _frame_box(Color(COL_ACCENT, 0.72), 1)
+	_frame_sel.bg_color = Color("#503920", 0.86)
+	_frame_open = _frame_box(Color(COL_ACCENT, 0.44), 1)
+	_frame_open.bg_color = Color("#302922", 0.83)
 	_empty_sb = StyleBoxEmpty.new()
-	# Dunkler Verlauf ueber dem Cover: links 0,85 (Text lesbar), rechts 0,15 (Bild).
-	var g := Gradient.new()
-	g.offsets = PackedFloat32Array([0.0, 1.0])
-	var sc := UiTheme.BG
-	g.colors = PackedColorArray([Color(sc, 0.85), Color(sc, 0.15)])
-	_shade_tex = GradientTexture2D.new()
-	_shade_tex.gradient = g
-	_shade_tex.width = 256
-	_shade_tex.height = 1
 
 
 func _frame_box(col: Color, w: int) -> StyleBoxFlat:
@@ -4978,13 +5033,6 @@ func _update_nf_button() -> void:
 	_refresh_mods_line()
 
 
-## Full-Res-Cover nachladen (nur wenn die Auswahl noch aktuell ist).
-func _load_fullres_bg(target_set: MapSet) -> void:
-	if _selected_set != target_set:
-		return
-	pass  # Die Mitte zeigt kein Cover mehr; das Hintergrundbild kommt aus _bg_job.
-
-
 ## Gespeichertes Replay der gewaehlten Diff ansehen.
 func _watch_replay() -> void:
 	if _selected_set == null:
@@ -5100,6 +5148,8 @@ func _on_sv_backfill_done() -> void:
 
 
 func _exit_tree() -> void:
+	if _browser_page != null and get_viewport() != null:
+		get_viewport().oversampling_override = _browser_oversampling
 	for p in _cover_jobs:
 		WorkerThreadPool.wait_for_task_completion(_cover_jobs[p])
 	_cover_jobs.clear()
@@ -5121,12 +5171,15 @@ func _exit_tree() -> void:
 	if _preview_task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_preview_task)
 		_preview_task = -1
+	if _art_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_art_task)
+		_art_task = -1
 	for t in _detail_tasks:
 		WorkerThreadPool.wait_for_task_completion(t)
 	_detail_tasks.clear()
 
 
-## Nach der Entprellung: Hintergrundbild und .osu-Details der Auswahl im Worker.
+## Nach der Entprellung: Rangliste und .osu-Details der Auswahl im Worker.
 func _start_detail_jobs() -> void:
 	if _selected_set == null:
 		return
@@ -5138,13 +5191,6 @@ func _start_detail_jobs() -> void:
 	if not _tp_cache.has(key):
 		_detail_tasks.append(WorkerThreadPool.add_task(
 			_osu_info_job.bind(get_instance_id(), ms.osz_path, file, key), false, "browser-osu"))
-	_bg_gen += 1
-	if ms.background_file != "":
-		_detail_tasks.append(WorkerThreadPool.add_task(
-			_bg_job.bind(get_instance_id(), ms.osz_path, ms.background_file, _bg_gen), false, "browser-bg"))
-	else:
-		_bg.texture = null  # Map ohne Bild: kein Hintergrund der vorigen Map stehen lassen
-		_bg_next.texture = null
 
 
 func _reap_detail_tasks() -> void:
@@ -5201,19 +5247,62 @@ func _hp_text(ms: MapSet, diff: int) -> String:
 	return UiTheme.fmt_num(hp) if hp >= 0.0 else "—"
 
 
-## Worker: Map-Bild lesen, klein rechnen, weich zeichnen, Helligkeit messen.
-static func _bg_job(owner_id: int, osz: String, file: String, gen: int) -> void:
-	var src := decode_image(OszImporter.read_file_bytes(osz, file), file.get_extension().to_lower())
-	if src == null:
+## Die kleine WebP-Vorschau bleibt in der Liste. In der Mitte steht immer
+## ein aus dem Archiv dekodiertes Bild, auch beim Hover. Nur ein Auftrag
+## gleichzeitig, nach Abschluss gilt die dann aktuelle Auswahl.
+func _refresh_art() -> void:
+	if _selected_set == null or not is_inside_tree():
 		return
-	var sharp := src.duplicate() as Image
-	if sharp.get_width() > 1280:
-		sharp.resize(1280, maxi(int(round(1280.0 * sharp.get_height() / sharp.get_width())), 1),
-			Image.INTERPOLATE_LANCZOS)
-	var img := blur_image(src)
+	var wanted: MapSet
+	if _art_set != _selected_set:
+		if _art_cache.has(_selected_set) or _selected_set.background_file.is_empty():
+			_art_set = _selected_set
+			var art: Dictionary = _art_cache.get(_art_set, {})
+			_selected_art = art.get("sharp")
+			_set_backdrop(art.get("blur"), art.get("dim", 1.0))
+		else:
+			wanted = _selected_set
+	var texture := _selected_art
+	if _hover_row != null and _hover_due == 0:
+		var ms: MapSet = _hover_row.get_meta("ms")
+		if _art_cache.has(ms):
+			texture = _art_cache[ms].get("sharp", texture)
+		elif wanted == null:
+			wanted = ms
+	if _cover.texture != texture:
+		_cover.texture = texture
+		_layout_stage()
+	if wanted != null and _art_task < 0:
+		_art_task = WorkerThreadPool.add_task(_bg_job.bind(get_instance_id(), wanted,
+				wanted.osz_path, wanted.background_file), true, "browser-art")
+
+
+static func _bg_job(owner_id: int, ms: MapSet, osz: String, file: String) -> void:
+	var sharp := decode_image(OszImporter.read_file_bytes(osz, file), file.get_extension().to_lower())
+	var blur: Image
+	var dim := 1.0
+	if sharp != null:
+		var edge := maxi(sharp.get_width(), sharp.get_height())
+		if edge > 1600:
+			var scaled := Vector2(sharp.get_size()) * (1600.0 / edge)
+			sharp.resize(maxi(1, roundi(scaled.x)), maxi(1, roundi(scaled.y)), Image.INTERPOLATE_LANCZOS)
+		blur = blur_image(sharp)
+		dim = clampf(BG_TARGET_LUM / maxf(image_luminance(blur), 0.01), 0.29, 0.94)
 	var o: Object = instance_from_id(owner_id)
 	if o != null:
-		o.call_deferred(&"_on_bg_ready", img, gen, image_luminance(img), sharp)
+		o.call_deferred(&"_on_art_ready", ms, sharp, blur, dim)
+
+
+func _on_art_ready(ms: MapSet, sharp: Image, blur: Image, dim: float) -> void:
+	if not is_inside_tree():
+		return
+	WorkerThreadPool.wait_for_task_completion(_art_task)
+	_art_task = -1
+	if _art_cache.size() >= 3:
+		_art_cache.erase(_art_cache.keys()[0])
+	_art_cache[ms] = {"sharp": ImageTexture.create_from_image(sharp),
+			"blur": ImageTexture.create_from_image(blur), "dim": dim} if sharp != null else {}
+	_refresh_art()
 
 
 ## Bild aus Bytes (jpg/png/webp/bmp), 320 px breit, weich, wieder auf 960 px.
@@ -5277,28 +5366,27 @@ static func image_luminance(img: Image) -> float:
 	return sum / 144.0
 
 
-## Hauptthread: nur hochladen und 0,35 s ueberblenden. Helle Bilder staerker dimmen.
-func _on_bg_ready(img: Image, gen: int, lum: float, sharp: Image) -> void:
-	if gen != _bg_gen or not is_inside_tree():
-		return
-	# Kachel: scharfes Bild unveraendert, Rahmen folgt seinem Seitenverhaeltnis.
-	_cover.texture = ImageTexture.create_from_image(sharp)
-	var asp := clampf(float(sharp.get_width()) / maxf(sharp.get_height(), 1.0), 0.6, 2.4)
-	if absf(asp - _stage_aspect) > 0.01:
-		_stage_aspect = asp
-		_layout_stage()
-	var tex := ImageTexture.create_from_image(img)
-	var k := clampf(BG_TARGET_LUM / maxf(lum, 0.01), 0.16, 0.55)
-	_bg_dim = k
+## Nur die weichgezeichnete Kopie wird im Hintergrund ueberblendet.
+func _set_backdrop(tex: Texture2D, k: float) -> void:
 	if _bg_tween != null:
 		_bg_tween.kill()
+		_bg_dim = _bg_next.modulate.r
 		_bg.texture = _bg_next.texture
 		_bg.modulate = Color(_bg_next.modulate, 1.0)
+	if tex == null or _bg.texture == null:
+		_bg_tween = null
+		_bg_next.texture = null
+		_bg_next.modulate.a = 0.0
+		_bg.texture = tex
+		_bg_dim = k
+		_bg.modulate = Color(k, k * 0.98, k * 0.96)
+		return
 	_bg_next.texture = tex
 	_bg_next.modulate = Color(k, k * 0.98, k * 0.96, 0.0)
 	_bg_tween = create_tween()
 	_bg_tween.tween_property(_bg_next, "modulate:a", 1.0, 0.35)
 	_bg_tween.tween_callback(func():
+		_bg_dim = k
 		_bg.texture = tex
 		_bg.modulate = Color(_bg_next.modulate, 1.0)
 		_bg_next.modulate.a = 0.0
@@ -6854,7 +6942,7 @@ func _build_recs() -> void:
 	_rec_view.offset_top = FILTER_Y
 	_rec_view.offset_bottom = -M
 	_rec_view.visible = false
-	add_child(_rec_view)
+	_browser_page.add_child(_rec_view)
 	var rv_scroll := ScrollContainer.new()
 	rv_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_rec_view.add_child(rv_scroll)

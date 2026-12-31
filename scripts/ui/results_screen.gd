@@ -35,10 +35,10 @@ const MUTED := Color(0.61, 0.59, 0.55)
 const SCORE_COUNT_TIME := 0.62
 const STAGGER := 0.028
 const HIST_BINS := 41
-const PANEL_W := 756.0
-const RANK_COL_W := 352.0
-const RING := 282.0
-const GROUP_GAP := 20
+const PANEL_W := 776.0
+const RANK_COL_W := 398.0
+const RING := 264.0
+const GROUP_GAP := 0
 
 var _data: Dictionary = {}
 var _stats: Dictionary = {}
@@ -53,9 +53,10 @@ var _score_lbl: Label
 var _acc_lbl: Label
 var _rank_lbl: Label
 var _rank_color := Color.WHITE
+var _deltas := {}
 var _ring_ctrl: Control
 var _ring_t := 0.0
-var _left_panel: Control
+var _stats_panel: Control
 var _main_row: HBoxContainer
 var _reveal: Array[Control] = []
 var _bars: Array = []  # [Panel fill, float frac]
@@ -272,8 +273,9 @@ func show_results(data: Dictionary) -> void:
 	if bool(data.get("lobby", false)):
 		_build_lobby_area(_main_row)
 	else:
-		_build_left_panel(_main_row)
+		_deltas = hero_deltas()
 		_build_rank_area(_main_row)
+		_build_stats_panel(_main_row)
 	_build_campaign(group)
 	_build_buttons(group)
 	_build_online_status()
@@ -362,8 +364,40 @@ static func fmt_date(iso: String) -> String:
 func _build_background() -> void:
 	var base := ColorRect.new()
 	base.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	base.color = UiTheme.BG
+	base.color = Color("#101013")
 	add_child(base)
+	if bool(_data.get("lobby", false)):
+		return
+	# Das Cover faerbt die ganze Szene. Am unteren Rand bleibt der Kontrast
+	# fuer die Bedienelemente auch bei sehr heller Grafik gleich.
+	if _cover_tex != null:
+		var blur := TextureRect.new()
+		blur.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		blur.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		blur.texture = UiTheme.blurred_texture(_cover_tex, 18)
+		blur.modulate = Color(0.89, 0.89, 0.94, 0.68)
+		blur.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		blur.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(blur)
+	var shade := _wash(Color("#0c0c14", 0.67), Color("#0c0c14", 0.84))
+	(shade.texture as GradientTexture2D).gradient.add_point(0.37, Color("#0c0c14", 0.28))
+	add_child(shade)
+
+
+func _wash(top: Color, bottom: Color) -> TextureRect:
+	var rect := TextureRect.new()
+	var tex := GradientTexture2D.new()
+	tex.width = 2
+	tex.height = 256
+	tex.fill_to = Vector2.DOWN
+	tex.gradient = Gradient.new()
+	tex.gradient.colors = PackedColorArray([top, bottom])
+	rect.texture = tex
+	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	rect.stretch_mode = TextureRect.STRETCH_SCALE
+	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return rect
 
 
 ## Aktive Mods dieses Laufs in fester Reihenfolge (leer ohne Mods).
@@ -457,12 +491,12 @@ func _build_header() -> void:
 		strip.anchor_right = 0.5
 		strip.offset_left = -half
 		strip.offset_right = half
-	strip.offset_top = 22
+	strip.offset_top = 19
 	strip.offset_bottom = 86
 	add_child(strip)
 	if _cover_tex != null:
 		var th := TextureRect.new()
-		th.custom_minimum_size = Vector2(114, 64)
+		th.custom_minimum_size = Vector2(72, 72)
 		th.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		th.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		th.texture = _cover_tex
@@ -477,7 +511,9 @@ func _build_header() -> void:
 	strip.add_child(song)
 	var artist := str(_data.get("artist", "")).strip_edges()
 	var name_text := str(_data.get("title", "")).strip_edges()
-	var title := _plain(name_text if artist == "" else "%s — %s" % [artist, name_text], 26, UiTheme.TEXT, true)
+	var title := _plain(name_text if name_text != "" else artist, 32, Color("#fff9ef"), true)
+	title.tooltip_text = title.text
+	title.mouse_filter = Control.MOUSE_FILTER_PASS
 	title.clip_text = true
 	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	song.add_child(title)
@@ -488,13 +524,18 @@ func _build_header() -> void:
 	mods.add_child(_mode_badge())
 	for m in mod_badge_texts():
 		mods.add_child(_mod_badge(m))
-	var sub := _plain(str(_data.get("version", "")).strip_edges(), 15, CAPTION)
+	var version := str(_data.get("version", "")).strip_edges()
+	var subtitle := artist if name_text != "" else ""
+	if version != "":
+		subtitle += ("   /   " if subtitle != "" else "") + version
+	var sub := _plain(subtitle, 15, UiTheme.TEXT.lerp(CAPTION, 0.34))
 	sub.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sub.clip_text = true
 	sub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	mods.add_child(sub)
 
 	var who := VBoxContainer.new()
+	who.custom_minimum_size.x = 168
 	who.alignment = BoxContainer.ALIGNMENT_CENTER
 	who.add_theme_constant_override("separation", 4)
 	strip.add_child(who)
@@ -504,6 +545,10 @@ func _build_header() -> void:
 	who.add_child(p)
 	p.add_child(_plain(tr("gespielt von"), 14, CAPTION))
 	var pn := _plain(str(_data.get("player", "–")), 17, UiTheme.TEXT, true)
+	pn.clip_text = true
+	pn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	pn.custom_minimum_size.x = minf(170.0, pn.get_theme_font("font").get_string_size(pn.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x + 2.0)
+	pn.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	p.add_child(pn)
 	var date := _plain(fmt_date(str(_data.get("date", ""))), 14, CAPTION)
 	date.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -520,13 +565,13 @@ func _build_group() -> VBoxContainer:
 	row.offset_left = 40
 	row.offset_right = -40
 	row.offset_top = 108
-	row.offset_bottom = -28
+	row.offset_bottom = -34 if not bool(_data.get("lobby", false)) else -28
 	row.alignment = BoxContainer.ALIGNMENT_BEGIN if bool(_data.get("lobby", false)) \
 		else BoxContainer.ALIGNMENT_CENTER
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(row)
 	var group := VBoxContainer.new()
-	group.add_theme_constant_override("separation", 20)
+	group.add_theme_constant_override("separation", 16)
 	group.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if bool(_data.get("lobby", false)):
 		group.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -539,41 +584,36 @@ func _build_group() -> VBoxContainer:
 	return group
 
 
-## Linke Karte im Stil der MP-/Turnier-Statistik (PlayerStatsCard): Score mit
-## Bestleistung (gleicher Modus), Genauigkeit/Kombo/pp, Judgement-Verteilung,
+## Statistik rechts neben dem Rang. Bestleistung (gleicher Modus),
+## Genauigkeit/Kombo/pp, Judgement-Verteilung,
 ## UR/Abweichung/Holds/Frueh-Spaet, Trefferfehler + Genauigkeit im Verlauf.
 ## Fail: dieselben Werte bis zum Fail, ruhige Markierung im Verlauf.
 ## Optionale Daten: trace (Acc nach jedem Urteil), h_ok, h_drop, fail_ms,
 ## length_ms, notes_total.
-func _build_left_panel(parent: Control) -> void:
+func _build_stats_panel(parent: Control) -> void:
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(PANEL_W, 0)
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var psb := UiTheme.solid_box(UiTheme.SURFACE)
-	psb.set_content_margin_all(26)
-	psb.content_margin_top = 20
-	psb.content_margin_bottom = 20
+	var psb := UiTheme.solid_box(Color("#141419", 0.86))
+	psb.corner_radius_top_left = 0
+	psb.corner_radius_bottom_left = 0
+	psb.border_color = Color(1, 1, 1, 0.075)
+	psb.set_border_width_all(1)
+	psb.set_content_margin_all(30)
+	psb.content_margin_top = 18
+	psb.content_margin_bottom = 16
 	panel.add_theme_stylebox_override("panel", psb)
 	parent.add_child(panel)
-	_left_panel = panel
+	_stats_panel = panel
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 12)
+	vb.add_theme_constant_override("separation", 12 if _camp.is_empty() else 7)
 	panel.add_child(vb)
 	var st := stats_packet()
 
-	# Score (zaehlt hoch) + Abzeichen, daneben Acc/Kombo/pp, darunter PB.
+	# Seitenwechsel und Auszeichnungen auf derselben Grundlinie.
 	var top := HBoxContainer.new()
 	top.add_theme_constant_override("separation", 8)
 	vb.add_child(top)
-	var cap := _caption("PUNKTE")
-	cap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	top.add_child(cap)
-	for b in _badges():
-		top.add_child(_badge(str(b[0]), b[1]))
-	var top_fill := Control.new()
-	top_fill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top.add_child(top_fill)
 	var jlog := judge_log()
 	var with_details := not jlog.is_empty()
 	var mode_page: Dictionary = _data.get("mode_page", {})
@@ -590,29 +630,22 @@ func _build_left_panel(parent: Control) -> void:
 		top.add_child(_tab_button(tr("Übersicht"), 0))
 		for i in tab_titles.size():
 			top.add_child(_tab_button(tab_titles[i], i + 1))
+	var top_fill := Control.new()
+	top_fill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top.add_child(top_fill)
+	var badges := _badges()
+	for b in badges:
+		top.add_child(_badge(str(b[0]), b[1]))
+	top.visible = not badges.is_empty() or not tab_titles.is_empty()
 	_reveal.append(top)
 	var srow := HBoxContainer.new()
 	srow.add_theme_constant_override("separation", 16)
 	vb.add_child(srow)
-	_score_lbl = Label.new()
-	_score_lbl.name = "Score"
-	_score_lbl.text = "0"
-	_score_lbl.add_theme_font_override("font", UiTheme.heading_font(0))
-	_score_lbl.add_theme_font_size_override("font_size", 54)
-	_score_lbl.add_theme_color_override("font_color", UiTheme.TEXT)
-	_score_lbl.add_theme_constant_override("line_spacing", -6)
-	var deltas := hero_deltas()
-	var score_box := VBoxContainer.new()
-	score_box.add_theme_constant_override("separation", -5)
-	score_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	score_box.size_flags_stretch_ratio = 1.65
-	score_box.size_flags_vertical = Control.SIZE_SHRINK_END
-	score_box.add_child(_score_lbl)
-	srow.add_child(score_box)
 	var acc: float = float(_stats.get("accuracy", 0.0))
 	var acc_v := _hero_stat("GENAUIGKEIT", fmt_pct(acc), UiTheme.TEXT)
 	_acc_lbl = acc_v.get_meta("value")
-	_acc_lbl.add_theme_font_size_override("font_size", 34)
+	_acc_lbl.add_theme_color_override("font_color", Color("#fff7e6"))
 	srow.add_child(acc_v)
 	var combo_v := _hero_stat(str(_data.get("combo_caption", tr("MAX. KOMBO"))),
 		"%s×" % fmt_int(int(_stats.get("max_combo", 0))), UiTheme.TEXT)
@@ -628,17 +661,22 @@ func _build_left_panel(parent: Control) -> void:
 		for ex in extras:
 			pp_v = _hero_stat(str(ex[0]), str(ex[1]), UiTheme.TEXT)
 			srow.add_child(pp_v)
-	if not deltas.is_empty():
-		var boxes := {"score": score_box, "acc": acc_v, "combo": combo_v, "pp": pp_v}
+	if _deltas.has("acc"):
+		var boxes := {"acc": acc_v, "combo": combo_v, "pp": pp_v}
 		for k in boxes:
-			var d: Array = deltas.get(k, ["", CAPTION])
+			var d: Array = _deltas.get(k, ["", CAPTION])
 			(boxes[k] as Control).add_child(_delta_label(str(d[0]), d[1]))
+	for metric in srow.get_children():
+		var val := (metric as Control).get_meta("value") as Label
+		var point_size := 38 if srow.get_child_count() == 3 and _camp.is_empty() else 28
+		val.add_theme_font_size_override("font_size", point_size)
+		val.add_theme_font_override("font", UiTheme.grade_font())
 	_reveal.append(srow)
 
 	# Verteilung, Timing und Graphen aus der Stats-Karte (gleicher Stil wie MP).
 	# Mit judge_log: Seite "Uebersicht" + Seite "Details" (Spur, Abschnitt, Bestwert).
 	var over := VBoxContainer.new()
-	over.add_theme_constant_override("separation", 15 if _camp.is_empty() else 9)
+	over.add_theme_constant_override("separation", 13 if _camp.is_empty() else 7)
 	over.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	over.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_child(over)
@@ -647,7 +685,12 @@ func _build_left_panel(parent: Control) -> void:
 	card._s = 0.96 if _camp.is_empty() else 0.86
 	var jd: Control = card._judgements(st)
 	jd.get_child(0).custom_minimum_size.y = 5
-	jd.add_theme_constant_override("separation", 12)
+	jd.add_theme_constant_override("separation", 10)
+	# Die sechs Spalten liegen paarweise unter den drei Hauptwerten.
+	for cell in jd.get_child(1).get_children():
+		cell.add_theme_constant_override("separation", 0)
+		cell.get_child(1).add_theme_font_size_override("font_size", 25 if _camp.is_empty() else 21)
+		cell.get_child(1).add_theme_font_override("font", UiTheme.grade_font())
 	var tier_names: Array = _data.get("tier_names", [])
 	if tier_names.size() == 6 and jd.get_child_count() > 1:
 		for i in 6:
@@ -664,6 +707,9 @@ func _build_left_panel(parent: Control) -> void:
 		_reveal.append(ml)
 	if st.has("ur"):
 		var tm: Control = card._timing(st, {})
+		for item in tm.get_children():
+			if item is VBoxContainer:
+				item.add_theme_constant_override("separation", 0)
 		# Modus-Kennzahlen an der Stelle des Hold-Feldes ([Titel, Wert, Hinweis]).
 		var cells: Array = _data.get("cells", [])
 		if not cells.is_empty() and tm.get_child_count() > 2:
@@ -822,7 +868,7 @@ func fail_played() -> float:
 ## Kennzahl neben dem Score: kleine Beschriftung, Wert darunter.
 func _hero_stat(cap: String, value: String, col: Color) -> VBoxContainer:
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 0)
+	v.add_theme_constant_override("separation", 2)
 	v.size_flags_vertical = Control.SIZE_SHRINK_END
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	v.add_child(_caption(cap))
@@ -869,12 +915,15 @@ func _add_fail_reason(parent: Control, font_size: int) -> void:
 
 
 func _build_rank_area(parent: Control) -> void:
-	# Huelle: Cover scharf hinter dem Rang (abgedunkelt), sonst ruhige Flaeche.
+	var is_fail := bool(_data.get("is_fail", false))
+	var grade := "F" if is_fail else str(_stats.get("grade", "D"))
+	var rc: Color = UiTheme.grade_color(grade, is_fail)
+	_rank_color = rc
 	var sleeve := PanelContainer.new()
 	sleeve.custom_minimum_size = Vector2(RANK_COL_W, 0)
 	sleeve.clip_contents = true
 	sleeve.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var ssb := UiTheme.glass_box(18, 0.72)
+	var ssb := UiTheme.solid_box(Color("#16161a").lerp(rc, 0.08))
 	ssb.set_content_margin_all(0)
 	sleeve.add_theme_stylebox_override("panel", ssb)
 	parent.add_child(sleeve)
@@ -884,38 +933,24 @@ func _build_rank_area(parent: Control) -> void:
 		art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		art.texture = _cover_tex
-		art.modulate = Color(0.72, 0.71, 0.7)
 		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		sleeve.add_child(art)
-		var shade := TextureRect.new()
-		shade.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		shade.stretch_mode = TextureRect.STRETCH_SCALE
-		var sg := Gradient.new()
-		sg.set_color(0, Color(UiTheme.BG, 0.34))
-		sg.set_color(1, Color(UiTheme.BG, 0.58))
-		sg.add_point(0.50, Color(UiTheme.BG, 0.84))
-		var sgt := GradientTexture2D.new()
-		sgt.gradient = sg
-		sgt.fill_from = Vector2(0, 0)
-		sgt.fill_to = Vector2(0, 1)
-		sgt.width = 4
-		sgt.height = 128
-		shade.texture = sgt
-		shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		sleeve.add_child(shade)
+	var shade := _wash(Color("#101014", 0.22), Color("#101014", 0.99))
+	var gradient := (shade.texture as GradientTexture2D).gradient
+	gradient.add_point(0.56, Color("#101014", 0.50))
+	gradient.add_point(0.77, Color("#101014", 0.89))
+	sleeve.add_child(shade)
+
 	var col := VBoxContainer.new()
 	col.alignment = BoxContainer.ALIGNMENT_CENTER
-	col.add_theme_constant_override("separation", 18)
+	col.add_theme_constant_override("separation", 20 if _camp.is_empty() else 10)
 	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	sleeve.add_child(col)
-	var is_fail := bool(_data.get("is_fail", false))
-	var grade := "F" if is_fail else str(_stats.get("grade", "D"))
-	var rc: Color = FAIL_COLOR if is_fail else GRADE_COLOR.get(grade, Color.WHITE)
-	_rank_color = rc
-
+	var compact := not _camp.is_empty() or is_fail or Lobby.in_round()
+	var diameter := 218.0 if compact else RING
 	# Ring = Genauigkeit (fuellt sich im Uhrzeigersinn), Rang mittig darin.
 	_ring_ctrl = Control.new()
-	_ring_ctrl.custom_minimum_size = Vector2(RING, RING)
+	_ring_ctrl.custom_minimum_size = Vector2(diameter, diameter)
 	_ring_ctrl.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_ring_ctrl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_ring_ctrl.draw.connect(_draw_ring)
@@ -926,25 +961,27 @@ func _build_rank_area(parent: Control) -> void:
 	_rank_lbl.text = grade
 	_rank_lbl.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	_rank_lbl.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_rank_lbl.offset_top = -16
-	_rank_lbl.offset_bottom = -16
+	_rank_lbl.offset_top = -diameter * 0.04
+	_rank_lbl.offset_bottom = _rank_lbl.offset_top
 	_rank_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_rank_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_rank_lbl.add_theme_font_override("font", UiTheme.grade_font())
-	_rank_lbl.add_theme_font_size_override("font_size", 162 if grade.length() == 1 else 118)
-	_rank_lbl.add_theme_color_override("font_color", rc)
+	_rank_lbl.add_theme_font_size_override("font_size", roundi(diameter * (0.53 if grade.length() == 1 else 0.37)))
+	_rank_lbl.add_theme_color_override("font_color", rc.lightened(0.13))
+	_rank_lbl.add_theme_color_override("font_shadow_color", Color(rc, 0.16))
+	_rank_lbl.add_theme_constant_override("shadow_offset_y", 4)
 	_rank_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_ring_ctrl.add_child(_rank_lbl)
 
 	var tag := Label.new()
 	tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	tag.add_theme_font_override("font", UiTheme.heading_font(3))
-	tag.add_theme_font_size_override("font_size", 17)
 	tag.anchor_right = 1.0
 	tag.anchor_top = 0.5
 	tag.anchor_bottom = 0.5
-	tag.offset_top = RING * 0.22
-	tag.offset_bottom = RING * 0.32
+	tag.offset_top = diameter * 0.16
+	tag.offset_bottom = diameter * 0.26
+	tag.add_theme_font_size_override("font_size", 14 if compact else 16)
 	if is_fail:
 		tag.text = "NICHT GESCHAFFT"
 		tag.add_theme_color_override("font_color", FAIL_COLOR)
@@ -961,7 +998,25 @@ func _build_rank_area(parent: Control) -> void:
 	else:
 		_ring_ctrl.add_child(tag)
 		_reveal.append(tag)
-	_add_fail_reason(col, 20)
+	var score := VBoxContainer.new()
+	score.add_theme_constant_override("separation", 0)
+	col.add_child(score)
+	var cap := _caption("PUNKTE")
+	cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cap.add_theme_color_override("font_color", Color("#e0dacf"))
+	score.add_child(cap)
+	_score_lbl = _plain("0", 50 if compact else 62, Color("#fff9f0"), true)
+	_score_lbl.name = "Score"
+	_score_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_score_lbl.add_theme_font_override("font", UiTheme.grade_font())
+	score.add_child(_score_lbl)
+	if _deltas.has("score"):
+		var delta: Array = _deltas.score
+		var lbl := _delta_label(str(delta[0]), delta[1])
+		lbl.add_theme_font_size_override("font_size", 16)
+		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		score.add_child(lbl)
+	_add_fail_reason(col, 16)
 	if Lobby.in_round():
 		_place_tag = Label.new()
 		_place_tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1334,7 +1389,8 @@ func _button(t: String, primary: bool, cb: Callable, key: String = "") -> Button
 	l.add_theme_font_size_override("font_size", 16)
 	l.add_theme_color_override("font_color", UiTheme.ON_ACCENT if primary else UiTheme.TEXT)
 	if primary:
-		l.add_theme_font_override("font", UiTheme.heading_font(0))
+		l.add_theme_font_override("font", UiTheme.grade_font())
+		l.add_theme_font_size_override("font_size", 19)
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hb.add_child(l)
 	hb.add_child(_keycap(key, primary))
@@ -1344,7 +1400,7 @@ func _button(t: String, primary: bool, cb: Callable, key: String = "") -> Button
 
 func _fit_button(b: Button, hb: Control) -> void:
 	if is_instance_valid(b) and is_instance_valid(hb):
-		b.custom_minimum_size.x = maxf(170.0, hb.get_combined_minimum_size().x + 40.0)
+		b.custom_minimum_size.x = maxf(202.0, hb.get_combined_minimum_size().x + 40.0)
 
 
 func _keycap(key: String, on_primary: bool) -> PanelContainer:
@@ -1398,17 +1454,37 @@ func _load_cover() -> Texture2D:
 func _draw_ring() -> void:
 	var c := _ring_ctrl
 	var ctr := c.size * 0.5
-	var r := minf(c.size.x, c.size.y) * 0.5 - 10.0
-	c.draw_arc(ctr, r, 0.0, TAU, 180, Color(UiTheme.TEXT, 0.13), 4.0, true)
+	var r := minf(c.size.x, c.size.y) * 0.5 - 14.0
+	# Die Genauigkeit wird auf dem Plattenrand abgelesen. Die Gravur bleibt
+	# stehen, nur der farbige Bogen folgt dem Zaehler.
 	var acc := clampf(float(_stats.get("accuracy", 0.0)), 0.0, 1.0) * _ring_t
+	var ink := Color("#0e0e14")
+	c.draw_circle(ctr + Vector2(0, 6), r + 12.0, Color(0, 0, 0, 0.24), true, -1.0, true)
+	c.draw_circle(ctr, r + 13.0, Color(ink, 0.88), true, -1.0, true)
+	c.draw_arc(ctr, r + 13.0, 0, TAU, 180, Color(_rank_color, 0.25), 1.0, true)
+	for i in 12:
+		var radius := r - 9.0 - i * 2.45
+		c.draw_arc(ctr, radius, 0, TAU, 144, Color(_rank_color, 0.055), 1.0, true)
+	c.draw_circle(ctr, r - 35.0, Color(_rank_color, 0.073), true, -1.0, true)
+	c.draw_arc(ctr, r - 35.0, 0, TAU, 128, Color(_rank_color, 0.16), 1.0, true)
+	var start := -PI * 0.5
+	for i in 100:
+		var dir := Vector2.from_angle(start + TAU * float(i) / 100.0)
+		var major := i % 5 == 0
+		var mark := Color(_rank_color, 0.65 if major else 0.28)
+		if float(i) >= acc * 100.0:
+			mark = Color(1, 1, 1, 0.13)
+		c.draw_line(ctr + dir * (r - (18.0 if major else 11.0)), ctr + dir * (r - 7.0), mark, 1.4 if major else 1.0, true)
+	c.draw_arc(ctr, r, 0, TAU, 200, Color(1, 1, 1, 0.12), 4.0, true)
 	if acc <= 0.0:
 		return
-	var a0 := -PI * 0.5
-	var a1 := a0 + TAU * acc
-	var pts := maxi(int(160.0 * acc), 8)
-	c.draw_arc(ctr, r, a0, a1, pts, _rank_color, 4.0, true)
-	var tip := ctr + Vector2(cos(a1), sin(a1)) * r
-	c.draw_circle(tip, 4.0, _rank_color, true, -1.0, true)
+	var end := start + TAU * acc
+	var points := maxi(8, ceili(190 * acc))
+	c.draw_arc(ctr, r, start, end, points, Color(_rank_color, 0.11), 10.0, true)
+	c.draw_arc(ctr, r, start, end, points, _rank_color, 4.0, true)
+	var tip := ctr + Vector2.from_angle(end) * r
+	c.draw_circle(tip, 6.5, ink, true, -1.0, true)
+	c.draw_circle(tip, 4.5, _rank_color.lightened(0.4), true, -1.0, true)
 
 
 func _set_ring_t(t: float) -> void:
@@ -1506,11 +1582,11 @@ func _two_frames() -> bool:
 func _play_intro() -> void:
 	for c in _reveal:
 		c.modulate.a = 0.0
-	_left_panel.modulate.a = 0.0
+	_stats_panel.modulate.a = 0.0
 	if not await _two_frames():
 		return
 	var tw := create_tween().set_parallel(true)
-	tw.tween_property(_left_panel, "modulate:a", 1.0, 0.20)
+	tw.tween_property(_stats_panel, "modulate:a", 1.0, 0.20)
 	for i in _reveal.size():
 		tw.tween_property(_reveal[i], "modulate:a", 1.0, 0.24).set_delay(STAGGER * i)
 	var score := float(_stats.get("score", 0))
@@ -2165,7 +2241,7 @@ func _hline() -> Control:
 	return c
 
 
-## Reiter-Knopf oben rechts im Panel (aktiv: Text hell + Akzent-Unterstrich).
+## Reiter im Statistikbereich.
 func _tab_button(t: String, idx: int) -> Button:
 	var b := Button.new()
 	b.text = t
@@ -2183,16 +2259,15 @@ func _tab_button(t: String, idx: int) -> Button:
 
 func _style_tab(b: Button, active: bool) -> void:
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0, 0, 0, 0)
-	sb.border_color = UiTheme.ACCENT if active else Color(1, 1, 1, 0)
-	sb.border_width_bottom = 2
-	sb.content_margin_left = 6
-	sb.content_margin_right = 6
-	sb.content_margin_top = 1
-	sb.content_margin_bottom = 3
+	sb.bg_color = Color(UiTheme.ACCENT, 0.135) if active else Color.TRANSPARENT
+	sb.set_corner_radius_all(5)
+	sb.content_margin_left = 13
+	sb.content_margin_right = 13
+	sb.content_margin_top = 5
+	sb.content_margin_bottom = 5
 	for st in ["normal", "hover", "pressed", "hover_pressed", "focus"]:
 		b.add_theme_stylebox_override(st, sb)
-	var col := UiTheme.TEXT if active else CAPTION
+	var col := UiTheme.ACCENT.lightened(0.22) if active else CAPTION
 	for c in ["font_color", "font_pressed_color", "font_focus_color"]:
 		b.add_theme_color_override(c, col)
 	for c in ["font_hover_color", "font_hover_pressed_color"]:
