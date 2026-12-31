@@ -3,7 +3,7 @@ extends Control
 ## OMEN Hauptmenue: Logo-Buehne, links Spielen + Liste (Multiplayer, Daily
 ## Trace, Tutorial, Einstellungen, Beenden), rechts zwei animierte Modus-Szenen.
 ## Am Rand: Profil mit Online-Punkt, "Laeuft gerade", Update-Hinweis, Version.
-## Hintergrund: entsaettigtes Cover der letzten Map, Puls exakt auf dem Beat.
+## Das letzte Cover bleibt sichtbar. Nur die Bedienelemente reagieren auf den Beat.
 
 const COL_ACCENT := UiTheme.ACCENT
 
@@ -21,19 +21,15 @@ var _tour_steps: Array = []
 var _tour_overlay: Control
 # Leise Menue-Musik: der zuletzt gespielte Song ab seiner Preview-Stelle.
 var _music: AudioStreamPlayer
-var _viz: MusicRibbon
+var _viz: MusicMeter
 var _beat_clock: BeatClock
-# Bass-Reaktivitaet: Logo, Shader-Hintergrund, Overlay.
+# Bass-Reaktivitaet: Logo und Shader-Hintergrund bei leerer Bibliothek.
 var _bg_mat: ShaderMaterial
-var _dim_overlay: ColorRect
 var _bass_avg: float = 0.0
 var _bass_smooth: float = 0.0
 var _kick: float = 0.0
 var _pulse: float = 0.0 ## einheitlicher Puls: BeatClock, sonst Spektrum-Kick
 const MUSIC_DB := -14.0
-# Ken-Burns-Zoom fuer das Hintergrund-Cover.
-var _bg_rect: TextureRect
-var _kb_t: float = 0.0
 # Now-Playing-Leiste.
 var _np_bar: Control
 var _np_progress: ColorRect
@@ -41,7 +37,6 @@ var _np_track: Control
 var _np_title: Label
 var _np_clip: Control
 var _np_t: float = 0.0
-var _btns: Array[Button] = []
 # Menue-Musik wartet auf die Hintergrund-Vorbereitung dieser .osz.
 var _music_wait := ""
 var _music_wait_t := 0
@@ -252,9 +247,9 @@ func _build_blur_bg() -> bool:
 
 
 ## Senkrechte Lage des Stapels (statisch, getestet): {logo_scale, logo_y, sub_y,
-## buttons_y, buttons_h, top, bottom}. Unter 900 px Hoehe Logo 85 %.
+## buttons_y, buttons_h, top, bottom}. Die Wortmarke folgt der Breite der Navigation.
 static func menu_stack(view_h: float, buttons_h: float) -> Dictionary:
-	var sc := 0.85 if view_h < 900.0 else 1.0
+	var sc := COL_W / LOGO_SIZE.x
 	var total := LOGO_SIZE.y * sc + MENU_SUB_GAP + MENU_SUB_H + MENU_BTN_GAP + buttons_h
 	var top := maxf(roundf((view_h - total) * 0.5), 0.0)
 	var logo_y := top
@@ -594,21 +589,22 @@ func _show_gpu_notice() -> void:
 # Ansicht. Alles in Entwurfs-Einheiten (1 Einheit = 1 px bei 1280x720); _u
 # rechnet auf die Fenstergroesse um. Schrift und Symbole werden in der
 # Zielgroesse gerastert (nie skaliert), jede Kante liegt auf ganzen Pixeln.
-# Raster: Inhalt 1088 breit = Spalte links 320 + Abstand 48 + 2 Kacheln je 354
-# (Abstand 12). Die Kacheln sind so hoch wie die Spalte links. Rand zum Fenster 32.
-# ---------------------------------------------------------------------------
-
-const GRID_W := 1088.0
+# Gemeinsame Aussenkanten fuer Kopfzeile, Menue und Modi.
+const GRID_W := 1120.0
 const COL_W := 320.0
-const COL_GAP := 48.0
-const TILE_GAP := 12.0
-const TILE_W := (GRID_W - COL_W - COL_GAP - TILE_GAP) * 0.5  # 354
-const PLAY_H := 58.0
-const ROW_H := 37.0
+const COL_GAP := 76.0
+const TILE_GAP := 20.0
+const TILE_W := (GRID_W - COL_W - COL_GAP - TILE_GAP) * 0.5
+const PLAY_H := 56.0
+const ROW_H := 42.0
 const EDGE := 32.0
-const BLOCK_H := PLAY_H + 12.0 + 7.0 * ROW_H  # 329: Spielen + sieben Zeilen
-const TILE_H := BLOCK_H
+const SECTION_GAP := 14.0
+const BLOCK_H := PLAY_H + 12.0 + 7.0 * ROW_H + SECTION_GAP
+const TILE_H := 276.0
+const TILE_RADIUS := 12.0
+const MUTED := Color("#c4c2c9")
 
+var _left := 0.0
 var _u := 1.0
 var _ui: Control
 var _built_for := Vector2.ZERO
@@ -628,8 +624,8 @@ var _body_font: Font
 static var _tex_cache := {}
 
 
-## Vorschau oben in der Kachel, darunter Name und Unterzeile (80 Einheiten).
-const PREVIEW_H := TILE_H - 80.0
+## Die Szene laeuft in den dunkleren Titelbereich hinein.
+const PREVIEW_H := TILE_H - 51.0
 
 
 ## Vorschau eines Modus in der Kachel: eine kleine Spielszene mit den echten
@@ -708,27 +704,31 @@ class ModePreview extends Control:
 		else:
 			_mania(w, h, dim)
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-		var hair := maxf(roundf(u), 1.0)
-		draw_rect(Rect2(0.0, s.y - hair, s.x, hair), Color(INK, 0.10), true)
 
 	# Keine Texturen pro Bild. Himmel, Silhouetten und die Lichtquellen folgen
 	# demselben Fluchtpunkt wie die Spielvorschau.
 	func _sky(w: float, h: float, warm: bool) -> void:
 		var night := Color("181528") if warm else Color("0d192e")
 		var horizon := Color("b9623e") if warm else Color("276084")
-		var source := Vector2(w * 0.5, 33.0) if warm else Vector2(w * 0.72, 39.0)
+		var source := Vector2(w * 0.5, 31.0) if warm else Vector2(w * 0.71, 34.0)
 		var hy := 53.0 if warm else h * 0.70
 		_quad(Vector2.ZERO, Vector2(w, 0), Vector2(w, hy), Vector2(0, hy), night, horizon)
 		_quad(Vector2(0, hy), Vector2(w, hy), Vector2(w, h), Vector2(0, h), horizon, Color("101220"))
 		var sun := Color("ffd699") if warm else Color("86e6ff")
+		# Ein Streiflicht am Horizont hebt den Fluchtpunkt vom Nachthimmel ab.
+		draw_texture_rect(_bloom, Rect2(0.0, hy - 16.0, w, 32.0), false,
+				Color(sun, 0.29 if warm else 0.13))
 		for i in 58:
 			var star := Vector2(fposmod(59.3 * i + sin(i) * 23.2, w), fposmod(37.72 * i, hy))
 			draw_circle(star, 0.32 + (i % 5) * 0.094, Color(INK, 0.28 + 0.08 * (i % 7)), true, -1.0, true)
 		draw_texture_rect(_bloom, Rect2(source - Vector2.ONE * 68.0, Vector2.ONE * 136.0), false,
 				Color(sun, 0.66 + hover * 0.13))
 		if warm:
-			draw_circle(source, 18.5, Color("fff3cf"), true, -1.0, true)
-			draw_circle(source, 16.6, Color("29202d"), true, -1.0, true)
+			draw_texture_rect(_bloom, Rect2(source - Vector2.ONE * 35.0, Vector2.ONE * 70.0), false,
+					Color("fff1c0", 0.54 + 0.14 * hover))
+			draw_circle(source, 18.0, Color("fff3cf"), true, -1.0, true)
+			draw_circle(source, 16.8, Color("29202d"), true, -1.0, true)
+			draw_texture_rect(_bloom, Rect2(source + Vector2(6.7, -21.0), Vector2.ONE * 12.0), false, Color("ffedb9", 0.83))
 			draw_arc(source, 22.0, -PI * 0.94, -PI * 0.06, 64, Color(sun, 0.48), 0.6, true)
 			for i in 16:
 				var p := Vector2(fposmod(23.74 * i, w), 34.0 + fposmod(i * 7.24, 21.0))
@@ -767,7 +767,7 @@ class ModePreview extends Control:
 		_sky(w, h, true)
 		var cx := w * 0.5
 		var y0 := 56.0
-		var ly := h - 20.0
+		var ly := h - 30.0
 		var at := func(l: float, y: float) -> Vector2:
 			return Vector2(cx + (l - 2.0) * lerpf(6.5, 47.0, (y - y0) / (h - y0)), y)
 		# Leuchtende Boegen wie in der Eclipse-Welt.
@@ -822,6 +822,10 @@ class ModePreview extends Control:
 			_disc(pos, rad, color, amount, false)
 		for i in 4:
 			var pos: Vector2 = at.call(i + 0.5, ly)
+			# Kurzer Lichtsaum an der aktiven Spur beim Abspielen der Vorschau.
+			var glow: float = hover * press[i]
+			if glow > 0.01:
+				draw_texture_rect(_bloom, Rect2(pos - Vector2(22, 28), Vector2(44, 44)), false, Color(AMBER, glow * 0.76))
 			_disc(pos + Vector2(0, 2.2), 13.7, AMBER, 0.5, true)
 			_disc(pos, 13.2, INK.lerp(AMBER, press[i]), 0.95, true)
 
@@ -906,42 +910,29 @@ class ModePreview extends Control:
 		_dot(head, 4.4, Color(1, 1, 1, 1), Color(1, 1, 1, 0.0))
 
 
-## Seidenfeine Wellen ab der Wortmarke, mit ruhiger Bewegung nur bei Wiedergabe.
-class MusicRibbon extends Control:
-	const STEPS := 120
-	var wave := PackedVector2Array()
-	var phase := 0.0
-	var bass := 0.0
-	var pulse := 0.0
-	var timer := 0.0
+## Kleine Taktanzeige nur beim laufenden Titel. Das Menue selbst steht still.
+class MusicMeter extends Control:
+	const EDGES := [40.0, 130.0, 360.0, 1100.0, 3200.0, 9000.0]
+	var levels := PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0])
+	var elapsed := 0.0
 
-	func _ready() -> void:
-		wave.resize(STEPS + 1)
-
-	func advance(delta: float, level: float, beat: float) -> void:
-		timer += delta
-		if timer < 1.0 / 30.0:
+	func advance(delta: float, beat: float) -> void:
+		elapsed += delta
+		if elapsed < 1.0 / 30.0:
 			return
-		phase = fposmod(phase + timer * (0.48 + 0.38 * level), TAU)
-		timer = 0.0
-		bass = level
-		pulse = beat
+		for i in levels.size():
+			var energy := SyncClock.band_energy(EDGES[i], EDGES[i + 1])
+			var target := clampf(energy * 1.28 + beat * (0.32 - 0.05 * i), 0.0, 1.0)
+			levels[i] = maxf(target, levels[i] - elapsed * 2.8)
+		elapsed = 0.0
 		queue_redraw()
 
 	func _draw() -> void:
-		var s := size
-		var pen := maxf(s.y / 126.0, 0.72)
-		for j in 13:
-			var k := j / 12.0
-			for i in STEPS + 1:
-				var t := float(i) / float(STEPS)
-				var amp := sin(PI * t) * (0.24 + 0.065 * bass + 0.038 * pulse)
-				var phi := 10.0 * t - phase + 1.85 * k
-				var y := 0.54 + amp * (sin(phi) + 0.42 * sin(18.0 * t + phase - k * 2.7))
-				wave[i] = Vector2(t * s.x, s.y * y)
-			var color: Color = UiTheme.ACCENT.lerp(UiTheme.TEXT, k * 0.78)
-			draw_polyline(wave, Color(color, (0.38 if j == 0 else 0.11) + 0.045 * pulse), pen, true)
-		draw_circle(wave[STEPS], pen * 2.8, UiTheme.ACCENT, true, -1.0, true)
+		var stroke := maxf(1.0, roundf(size.x / 9.0))
+		for i in levels.size():
+			var x := roundf((size.x - stroke) * i * 0.25)
+			var ht := roundf(size.y * (0.18 + 0.82 * levels[i]))
+			draw_rect(Rect2(x, roundf((size.y - ht) * 0.5), stroke, ht), UiTheme.ACCENT)
 
 
 ## Logo-Buehne: Wortmarke als Textur, der Bernstein-Punkt der Spur-Marke atmet
@@ -1067,11 +1058,6 @@ func _process(delta: float) -> void:
 		_kick = maxf(_kick, clampf(onset * 4.0, 0.0, 1.0))
 	_kick = maxf(_kick - delta * 3.5, 0.0)
 	var bass_lvl: float = clampf((_bass_smooth - 0.3) * 1.5, 0.0, 1.0) if playing else 0.0
-	_kb_t += delta
-	if _bg_rect != null:
-		var z: float = 1.04 + 0.03 * sin(_kb_t * TAU / 40.0)
-		_bg_rect.scale = Vector2.ONE * z
-		_bg_rect.position = Vector2(sin(_kb_t * TAU / 55.0), cos(_kb_t * TAU / 70.0)) * 8.0
 	if is_instance_valid(_np_progress) and playing and _music.stream != null:
 		var len_s: float = maxf(_music.stream.get_length(), 1.0)
 		var frac: float = clampf(_music.get_playback_position() / len_s, 0.0, 1.0)
@@ -1109,12 +1095,10 @@ func _process(delta: float) -> void:
 	if is_instance_valid(_logo_stage):
 		_logo_stage.set_env(_pulse)
 	if is_instance_valid(_viz) and playing:
-		_viz.advance(delta, bass_lvl, _pulse)
+		_viz.advance(delta, _pulse)
 	if _bg_mat != null:
 		_bg_mat.set_shader_parameter("bass", bass_lvl)
 		_bg_mat.set_shader_parameter("kick", _pulse)
-	if _dim_overlay != null:
-		_dim_overlay.color.a = 0.72 - 0.03 * bass_lvl - 0.03 * _pulse
 	# Marke am aktiven Eintrag atmet im Takt (nur Deckkraft, nichts bewegt sich).
 	for m in _markers:
 		if m.visible:
@@ -1122,11 +1106,39 @@ func _process(delta: float) -> void:
 
 
 func _add_blur_layers(tex: Texture2D) -> void:
-	# Cover als ruhige Farbstimmung: sehr weich (kein erkennbares Motiv), entsaettigt,
-	# abgedunkelt, mit Vignette und feinem Korn (MapBackdrop). Steht still.
-	var bg := MapBackdrop.create(tex, 0.30, 100)
-	bg.set_calm(1.6, 0.6, 0.72, 0.24, 100)
+	# Ein milder Weichzeichner erhaelt das Motiv, auch auf dunklen Covern.
+	# Die Vignette ist rechts schwach, der Kontrast folgt dem Menue links.
+	var bg := MapBackdrop.create(tex, 0.87, 19)
+	bg.set_calm(0.0, 0.93, 0.24, 0.87, 19)
 	add_child(bg)
+	var ink := Color("#090a11")
+	var side := _gradient(ink, [0.0, 0.24, 0.48, 0.85, 1.0], [0.89, 0.79, 0.22, 0.06, 0.16], false)
+	add_child(side)
+	var edge := _gradient(ink, [0.0, 0.10, 0.30, 0.60, 1.0], [0.80, 0.68, 0.06, 0.20, 0.84])
+	add_child(edge)
+
+
+## Einmal beim Aufbau erzeugen, die Textur skaliert mit ihrem Elternknoten.
+func _gradient(ink: Color, stops: Array, alpha: Array, vertical := true) -> TextureRect:
+	var grad := Gradient.new()
+	grad.offsets = PackedFloat32Array(stops)
+	var colors := PackedColorArray()
+	for a in alpha:
+		colors.append(Color(ink, a))
+	grad.colors = colors
+	grad.interpolation_mode = Gradient.GRADIENT_INTERPOLATE_CUBIC
+	var tex := GradientTexture2D.new()
+	tex.gradient = grad
+	tex.fill_to = Vector2.DOWN if vertical else Vector2.RIGHT
+	tex.width = 2 if vertical else 512
+	tex.height = 512 if vertical else 2
+	var layer := TextureRect.new()
+	layer.texture = tex
+	layer.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	layer.stretch_mode = TextureRect.STRETCH_SCALE
+	layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return layer
 
 
 # --- Masse -----------------------------------------------------------------
@@ -1185,6 +1197,9 @@ static func _svg_tex(key: String, svg: String, scale: float) -> Texture2D:
 	var k := "%s@%.4f" % [key, scale]
 	if _tex_cache.has(k):
 		return _tex_cache[k]
+	# Beim Ziehen des Fensters nur die letzten Rastergroessen behalten.
+	if _tex_cache.size() >= 48:
+		_tex_cache.erase(_tex_cache.keys()[0])
 	var tex: Texture2D = null
 	var img := Image.new()
 	if img.load_svg_from_string(svg, scale) == OK:
@@ -1210,7 +1225,6 @@ func _rebuild_ui() -> void:
 	for c in _ui.get_children():
 		_ui.remove_child(c)
 		c.queue_free()
-	_btns.clear()
 	_markers.clear()
 	_intro.clear()
 	_np_bar = null
@@ -1223,17 +1237,17 @@ func _rebuild_ui() -> void:
 	_daily_detail = null
 	var v := _view()
 	_built_for = v
-	_u = clampf(minf(v.x / 1280.0, v.y / 720.0), 0.75, 4.0)
+	_u = clampf(minf(v.x / 1280.0, v.y / 720.0), 0.60, 4.0)
 	if _head_font == null:
-		_head_font = UiTheme.heading_font(0)
+		_head_font = UiTheme.grade_font()
 		_body_font = UiTheme.body_font()
 	var d := v / _u
 	var x0 := floorf((d.x - GRID_W) * 0.5)
+	_left = x0
 	var st := menu_stack(d.y, BLOCK_H)
-	_build_visualizer_slot(x0, st)
 	_build_logo(x0, st)
 	_build_buttons(x0, float(st.buttons_y))
-	_build_modes(x0 + COL_W + COL_GAP, float(st.buttons_y))
+	_build_modes(x0 + COL_W + COL_GAP, float(st.buttons_y) + BLOCK_H - TILE_H)
 	_build_profile_card()
 	_build_footer(d)
 	if _np_bm != null:
@@ -1264,9 +1278,7 @@ func _build_logo(x0: float, st: Dictionary) -> void:
 	_logo_stage = stage
 	_intro.append(stage)
 
-	# Unterzeile (Katakana, Systemfont mit CJK-Glyphen), daneben laeuft die
-	# Haarlinie bis zur rechten Rasterkante: sie traegt den Block darunter.
-	var sub := _label("オーメン・リズムの彼方へ", 15.0, UiTheme.DIM.lightened(0.14))
+	var sub := _label("オーメン・リズムの彼方へ", 13.0, MUTED)
 	var jp_font := SystemFont.new()
 	jp_font.font_names = PackedStringArray(["Yu Gothic UI", "Meiryo", "MS Gothic", "Noto Sans CJK JP"])
 	sub.add_theme_font_override("font", jp_font)
@@ -1275,34 +1287,14 @@ func _build_logo(x0: float, st: Dictionary) -> void:
 	var sw := ceilf(sub.get_minimum_size().x / _u)
 	_place(sub, x0, float(st.sub_y), sw, MENU_SUB_H)
 	_intro.append(sub)
-	var line := ColorRect.new()
-	line.color = UiTheme.LINE
-	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_ui.add_child(line)
-	line.position = Vector2(_px(x0 + sw + 16.0), _px(float(st.sub_y) + MENU_SUB_H * 0.5))
-	line.size = Vector2(_px(x0 + GRID_W) - line.position.x, maxf(roundf(_u), 1.0))
-	_intro.append(line)
 
 
-const MENU_SUB_H := 28.0     # Untertitel-Zeile
-const MENU_SUB_GAP := 22.0   # Logo -> Untertitel
-const MENU_BTN_GAP := 22.0   # Untertitel -> Knoepfe
+const MENU_SUB_H := 20.0
+const MENU_SUB_GAP := 10.0
+const MENU_BTN_GAP := 26.0
 
 
-## Die Kurve fuellt nur den freien Raum neben der Wortmarke.
-func _build_visualizer_slot(x0: float, st: Dictionary) -> void:
-	var viz := MusicRibbon.new()
-	viz.name = "Visualizer"
-	viz.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_ui.add_child(viz)
-	var start := LOGO_SIZE.x * float(st.logo_scale) + 48.0
-	var height := LOGO_SIZE.y * float(st.logo_scale)
-	_place(viz, x0 + start, float(st.logo_y) - 14.0, GRID_W - start - 3.0, height + 28.0)
-	_viz = viz
-	_intro.append(viz)
-
-
-## Laeuft gerade: oben rechts, ohne Karte. Cover, Zeile, Fortschritts-Haarlinie.
+## Cover, Titel und Interpret sind getrennt. Nur lange Titel laufen durch.
 func _build_now_playing(bm: Beatmap, cover: Texture2D) -> void:
 	var first := _np_bm == null
 	_np_bm = bm
@@ -1310,12 +1302,12 @@ func _build_now_playing(bm: Beatmap, cover: Texture2D) -> void:
 	if is_instance_valid(_np_bar):
 		_np_bar.queue_free()
 	var d := _view() / _u
-	var w := 300.0
+	var w := 350.0
 	var bar := Control.new()
 	bar.name = "NowPlaying"
 	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_ui.add_child(bar)
-	_place(bar, d.x - EDGE - w, 24.0, w, 56.0)
+	_place(bar, d.x - _left - w, 22.0, w, 58.0)
 	_np_bar = bar
 
 	var thumb := TextureRect.new()
@@ -1324,29 +1316,51 @@ func _build_now_playing(bm: Beatmap, cover: Texture2D) -> void:
 	thumb.texture = cover
 	thumb.clip_contents = true
 	thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bar.add_child(thumb)
-	_place(thumb, 0.0, 0.0, 40.0, 40.0)
+	var art := Panel.new()
+	art.add_theme_stylebox_override("panel", _flat(Color.WHITE, 6.0))
+	art.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
+	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bar.add_child(art)
+	_place(art, 0.0, 0.0, 50.0, 50.0)
+	art.add_child(thumb)
+	thumb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var start := 64.0 if cover != null else 0.0
+	art.visible = cover != null
+	_viz = MusicMeter.new()
+	_viz.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bar.add_child(_viz)
+	_place(_viz, start, 0, 18.0, 14.0)
 
-	var cap := _label(tr("JETZT LÄUFT"), 11.0, UiTheme.DIM, true)
+	var cap := _label(tr("JETZT LÄUFT"), 11.0, COL_ACCENT, true)
 	bar.add_child(cap)
-	_place(cap, 52.0, 1.0, w - 52.0, 16.0)
+	_place(cap, start + 24.0, 0, w - start - 24.0, 14.0)
+	cap.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 
 	var clip := Control.new()
 	clip.clip_contents = true
 	clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bar.add_child(clip)
-	_place(clip, 52.0, 17.0, w - 52.0, 24.0)
+	_place(clip, start, 15.0, w - start, 22.0)
 	# Lauftext statt Ellipse: Label wird in _process im Clip verschoben.
-	var title := _label("%s - %s" % [bm.title(), bm.artist()], 15.0, UiTheme.TEXT)
+	var title_size := 17
+	while title_size > 15 and _head_font.get_string_size(bm.title(), HORIZONTAL_ALIGNMENT_LEFT, -1, _fs(title_size)).x > clip.size.x:
+		title_size -= 1
+	var title := _label(bm.title(), title_size, Color("#fff9f3"), true)
 	clip.add_child(title)
-	title.position = Vector2.ZERO
+	title.position = Vector2(0, _px((17 - title_size) * 0.5))
 	_np_title = title
 	_np_clip = clip
+	_np_t = 0.0
+	var artist := _label(bm.artist(), 13.0, Color("#dad8df"))
+	artist.clip_text = true
+	artist.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	bar.add_child(artist)
+	_place(artist, start, 34.0, w - start, 18.0)
 
 	_np_track = Control.new()
 	_np_track.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bar.add_child(_np_track)
-	_place(_np_track, 0.0, 52.0, w, 2.0)
+	_place(_np_track, 0.0, 59.0, w, 2.0)
 	var back := ColorRect.new()
 	back.color = UiTheme.LINE
 	back.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -1435,6 +1449,14 @@ func _build_buttons(x0: float, y0: float) -> void:
 		_play_mode_entry("mania"))
 	y = _add_row(mara, x0, y)
 
+	# Ein Trenner zwischen Spielen und den allgemeinen Aktionen.
+	var divider := ColorRect.new()
+	divider.color = Color(UiTheme.TEXT, 0.13)
+	divider.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ui.add_child(divider)
+	_place(divider, x0 + 14.0, y + SECTION_GAP * 0.5, COL_W - 28.0, 1)
+	_intro.append(divider)
+	y += SECTION_GAP
 	var tut := _menu_button("TUTORIAL", false)
 	tut.pressed.connect(_start_tour)
 	y = _add_row(tut, x0, y)
@@ -1444,12 +1466,12 @@ func _build_buttons(x0: float, y0: float) -> void:
 	y = _add_row(_btn_settings, x0, y)
 
 	var quit := _menu_button("BEENDEN", false)
-	quit.add_theme_color_override("font_color", UiTheme.DIM)
+	quit.add_theme_color_override("font_color", MUTED)
 	quit.pressed.connect(func(): _fade_music_out(); get_tree().quit())
 	_add_row(quit, x0, y)
 
 
-## Listenzeile setzen: Haarlinie unten, Bernstein-Marke links bei Hover/Fokus.
+## Links markiert ein schmaler Strich die aktuelle Zeile bei Maus und Tastatur.
 func _add_row(b: Button, x0: float, y: float) -> float:
 	b.name = "Row" + str(b.get_meta("key", "")).capitalize().replace(" ", "")
 	_ui.add_child(b)
@@ -1479,12 +1501,12 @@ func _build_campaign_row(x0: float, y: float) -> float:
 	b.name = "RowCampaign"
 	var data := Campaign.load_data()
 	var det := _label(tr("%d / %d Sterne") % [Campaign.total_stars_all(data, Campaign.load_state()),
-		Campaign.max_stars_all(data)], 13.0, UiTheme.DIM)
+		Campaign.max_stars_all(data)], 13.0, MUTED)
 	det.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	det.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	det.clip_text = true
 	b.add_child(det)
-	_place(det, 132.0, 0.0, COL_W - 132.0 - 20.0, ROW_H)
+	_place(det, 149.0, 0.0, COL_W - 149.0 - 16.0, ROW_H)
 	return ny
 
 
@@ -1492,18 +1514,18 @@ func _build_campaign_row(x0: float, y: float) -> float:
 func _build_daily_row(x0: float, y: float) -> float:
 	var state := TraceDaily.load_state()
 	_daily_adopt_result(state)
-	_btn_daily = _menu_button("", false)
+	_btn_daily = _menu_button("DAILY TRACE", false)
 	_btn_daily.pressed.connect(_daily_start)
 	var ny := _add_row(_btn_daily, x0, y)
 	_btn_daily.name = "RowDaily"
 	# Serie und Tages-Score ruhig rechts in der Zeile.
-	_daily_detail = _label("", 13.0, UiTheme.DIM)
+	_daily_detail = _label("", 13.0, MUTED)
 	_daily_detail.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_daily_detail.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_daily_detail.clip_text = true
 	_daily_detail.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_btn_daily.add_child(_daily_detail)
-	_place(_daily_detail, 132.0, 0.0, COL_W - 132.0 - 20.0, ROW_H)
+	_place(_daily_detail, 149.0, 0.0, COL_W - 149.0 - 16.0, ROW_H)
 	if _daily_busy:
 		_daily_status(tr("Finding today's map …"), true)
 	else:
@@ -1548,6 +1570,25 @@ func _notification(what: int) -> void:
 		_dirty = true
 
 
+## Gleiche Strichstaerke und dieselbe optische Achse fuer alle Navigationszeichen.
+## Die Symbole werden in der Zielaufloesung gerastert, ohne Abhaengigkeit von Emoji-Fonts.
+const MENU_ICONS := {
+	"SPIELEN": '<path fill="white" d="M5 4Q5 1.8 7 3L21 11Q23 12 21 13L7 21Q5 22.2 5 20Z" stroke="none"/>',
+	"KAMPAGNE": '<path d="M5 21V4C10 0 14 7 20 3V14C14 18 10 11 5 15"/>',
+	"MULTIPLAYER": '<circle cx="9" cy="8" r="3.5"/><path d="M2 20V18C2 13 16 13 16 18V20M16 5C20.5 5.3 20.5 11 16 11.5M18 15Q22 15.5 22 19"/>',
+	"DAILY TRACE": '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7.5 2V7M16.5 2V7M3 10H21M7 15.5H10L12 13L14 18L16 15.5H17.5"/>',
+	"MARATHON": '<path d="M3 7H15C21 7 21 13 15 13H9C3 13 3 19 9 19H21M16 17L21 19L17 22M3 4H11"/>',
+	"TUTORIAL": '<path d="M1.5 9L12 4L22.5 9L12 14Z M5 11V16Q12 22 19 16V11M22.5 9V16"/>',
+	"EINSTELLUNGEN": '<path d="M3 7H6M11 7H21M3 17H13M18 17H21"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>',
+	"BEENDEN": '<path d="M12 2V11M6 5.5A9 9 0 1 0 18 5.5"/>',
+}
+
+
+func _menu_icon(key: String) -> Texture2D:
+	var svg := '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g fill="none" stroke="white" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">%s</g></svg>'
+	return _svg_tex("nav_" + key, svg % MENU_ICONS[key], _px(20) / 24.0)
+
+
 func _menu_button(text: String, primary: bool) -> Button:
 	var b := Button.new()
 	# Satzschreibung statt Versalien: Schluessel bleiben ("SPIELEN"), Anzeige
@@ -1557,32 +1598,33 @@ func _menu_button(text: String, primary: bool) -> Button:
 	b.text = _sentence(tr(text)) if text != "" else ""
 	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	b.clip_text = true
-	b.add_theme_font_override("font", _head_font)
 	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	var pad := _px(20.0)
+	b.icon = _menu_icon(text)
+	b.add_theme_constant_override("h_separation", roundi(_px(15)))
+	var pad := _px(17.0)
 	var boxes := {}
 	if primary:
-		var fill := UiTheme.primary_fill().lightened(0.04)
-		boxes = {"normal": _flat(fill, 4.0), "hover": _flat(fill.lightened(0.10), 4.0),
-			"pressed": _flat(fill.darkened(0.12), 4.0), "focus": _outline(UiTheme.TEXT, 6.0, 2.0, 3.0)}
-		var normal: StyleBoxFlat = boxes["normal"]
-		normal.shadow_color = Color(COL_ACCENT, 0.082)
-		normal.shadow_size = roundi(_px(10.0))
-		b.add_theme_font_size_override("font_size", _fs(26.0))
-		for k in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
-			b.add_theme_color_override(k, UiTheme.ON_ACCENT)
+		var fill := UiTheme.primary_fill().lightened(0.06)
+		boxes = {"normal": _flat(fill, 9.0), "hover": _flat(fill.lightened(0.14), 9.0),
+			"pressed": _flat(fill.darkened(0.12), 9.0), "focus": _outline(UiTheme.TEXT, 10.0, 2.0, 3.0)}
+		b.add_theme_font_override("font", _head_font)
+		b.add_theme_font_size_override("font_size", _fs(23.0))
+		for k in ["color", "hover_color", "pressed_color", "focus_color", "hover_pressed_color"]:
+			b.add_theme_color_override("font_" + k, UiTheme.ON_ACCENT)
+			b.add_theme_color_override("icon_normal_color" if k == "color" else "icon_" + k, UiTheme.ON_ACCENT)
 	else:
 		var t := UiTheme.TEXT
-		boxes = {"normal": _flat(Color(t.r, t.g, t.b, 0.0)), "hover": _flat(Color(t.r, t.g, t.b, 0.06)),
-			"pressed": _flat(Color(t.r, t.g, t.b, 0.11)), "focus": _flat(Color(t.r, t.g, t.b, 0.06)),
-			"disabled": _flat(Color(t.r, t.g, t.b, 0.0))}
-		for k in boxes:
-			var sb: StyleBoxFlat = boxes[k]
-			sb.border_width_bottom = maxi(roundi(_u), 1)
-			sb.border_color = Color(t, 0.075)
-		b.add_theme_font_size_override("font_size", _fs(18.0))
-		b.add_theme_color_override("font_color", t)
+		boxes = {"normal": _flat(Color.TRANSPARENT), "hover": _flat(Color(t, 0.08), 7.0),
+			"pressed": _flat(Color(t, 0.14), 7.0), "focus": _flat(Color(t, 0.08), 7.0),
+			"disabled": _flat(Color.TRANSPARENT)}
+		b.add_theme_font_override("font", _body_font)
+		b.add_theme_font_size_override("font_size", _fs(17.0))
+		b.add_theme_color_override("font_color", Color("#f3f1ef"))
+		b.add_theme_color_override("icon_normal_color", MUTED)
 		b.add_theme_color_override("font_disabled_color", UiTheme.DIM)
+		for k in ["hover_color", "pressed_color", "focus_color", "hover_pressed_color"]:
+			b.add_theme_color_override("icon_" + k, COL_ACCENT)
+			b.add_theme_color_override("font_" + k, Color.WHITE)
 	for k in boxes:
 		var sb2: StyleBoxFlat = boxes[k]
 		if k != "focus" or not primary:
@@ -1590,7 +1632,6 @@ func _menu_button(text: String, primary: bool) -> Button:
 			sb2.content_margin_right = pad
 		b.add_theme_stylebox_override(k, sb2)
 	UiTheme._attach_sounds(b)
-	_btns.append(b)
 	return b
 
 
@@ -1609,78 +1650,82 @@ func _build_modes(x0: float, y0: float) -> void:
 		_intro.append(tile)
 
 
-## Modus-Kachel: ruhige Flaeche, Symbol in Modusfarbe (ModeBadge), Name, Unterzeile.
-## Hover und Tastatur-Fokus sehen gleich aus: Bernstein-Kontur.
+## Die Kontur liegt ausserhalb der Vorschau, damit sie auch bei Fokus sichtbar bleibt.
 func _mode_tile(mode: String) -> Button:
 	var b := Button.new()
 	b.name = "Mode" + mode.capitalize()
 	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	b.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
-	b.text = ""
-	var s := UiTheme.SURFACE
-	var r := UiTheme.RAISED
-	var t := UiTheme.TEXT
-	var a := COL_ACCENT
-	var bw := maxi(roundi(_u), 1)
-	var normal := _flat(Color(s.r, s.g, s.b, 0.96), 4.0)
-	normal.set_border_width_all(bw)
-	normal.border_color = Color(t.r, t.g, t.b, 0.10)
-	var hover := _flat(Color(r.r, r.g, r.b, 0.92), 4.0)
-	hover.set_border_width_all(bw)
-	hover.border_color = Color(a.r, a.g, a.b, 0.95)
-	var pressed := _flat(Color(s.r, s.g, s.b, 0.95), 4.0)
-	pressed.set_border_width_all(bw)
-	pressed.border_color = a
-	for sb: StyleBoxFlat in [normal, hover, pressed]:
-		sb.shadow_color = Color(0, 0, 0, 0.34)
-		sb.shadow_size = roundi(12.0 * _u)
-		sb.shadow_offset = Vector2(0.0, _px(4.0))
-	hover.bg_color = Color(r.r, r.g, r.b, 0.98)
-	b.add_theme_stylebox_override("normal", normal)
-	b.add_theme_stylebox_override("hover", hover)
-	b.add_theme_stylebox_override("pressed", pressed)
-	b.add_theme_stylebox_override("focus", _outline(a, 4.0, 2.0))
+	var fill := _flat(Color("#11121b"), TILE_RADIUS)
+	fill.shadow_color = Color(0, 0, 0, 0.27)
+	fill.shadow_size = roundi(_px(14))
+	fill.shadow_offset = Vector2(0, _px(6))
+	var accent := COL_ACCENT if mode == "mania" else Color("#81dcff")
+	for state in ["normal", "hover", "pressed"]:
+		var sb: StyleBoxFlat = fill.duplicate()
+		var active: bool = state != "normal"
+		var bw := maxf(_px(1.5 if active else 1.0), 1.0)
+		sb.set_border_width_all(roundi(bw))
+		sb.set_expand_margin_all(bw)
+		sb.border_color = Color(accent, 0.9) if active else Color(1, 1, 1, 0.18)
+		b.add_theme_stylebox_override(state, sb)
+	b.add_theme_stylebox_override("focus", _outline(accent, TILE_RADIUS, 2.0, 2.0))
 	UiTheme._attach_sounds(b)
-	_btns.append(b)
 	return b
 
 
 func _fill_tile(b: Button, mode: String) -> void:
-	var box := Control.new()
+	var box := Panel.new()
 	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_theme_stylebox_override("panel", _flat(Color.WHITE, TILE_RADIUS))
+	box.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
 	b.add_child(box)
-	# Mini-Vorschau des Spielfelds (gezeichnet, kein Icon), darunter Name + Unterzeile.
 	var pv := ModePreview.new()
 	pv.mode = mode
 	pv.u = _u
-	var bw := 1.0 / _u * maxf(roundf(_u), 1.0)
-	pv.zoom = (TILE_W - 2.0 * bw) / ModePreview.BASE_W
+	pv.zoom = TILE_W / ModePreview.BASE_W
 	pv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(pv)
-	_place(pv, bw, bw, TILE_W - 2.0 * bw, PREVIEW_H)
-	var upd := func(): pv.set_hover(b.is_hovered() or b.has_focus())
-	b.mouse_entered.connect(upd)
-	b.mouse_exited.connect(upd)
-	b.focus_entered.connect(upd)
-	b.focus_exited.connect(upd)
-	var title := _label(_mode_title(mode), 24.0, UiTheme.TEXT, true)
+	_place(pv, 0, 0, TILE_W, PREVIEW_H)
+	var ink := Color("#171420") if mode == "mania" else Color("#0c1726")
+	box.add_child(_gradient(ink, [0.0, 0.45, 0.68, 0.81, 1.0], [0.0, 0.0, 0.21, 1.0, 1.0]))
+	var title := _label(_mode_title(mode), 25.0, Color("#fff9f3"), true)
 	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	box.add_child(title)
-	_place(title, 20.0, PREVIEW_H + 14.0, TILE_W - 40.0, 28.0)
-	var sub := _label(_mode_sub_text(mode), 14.0, UiTheme.DIM.lightened(0.19))
+	_place(title, 21.0, TILE_H - 66.0, TILE_W - 62.0, 29.0)
+	var sub := _label(_mode_sub_text(mode), 14.0, Color("#d0cfd6"))
 	sub.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	sub.clip_text = true
 	sub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	box.add_child(sub)
-	_place(sub, 20.0, PREVIEW_H + 44.0, TILE_W - 40.0, 20.0)
+	_place(sub, 21.0, TILE_H - 37.0, TILE_W - 44.0, 22.0)
+	var arrow := Control.new()
+	arrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(arrow)
+	_place(arrow, TILE_W - 38, TILE_H - 60, 16, 16)
+	arrow.draw.connect(func():
+		var m := arrow.size * 0.5
+		var w := maxf(1.4 * _u, 1.0)
+		arrow.draw_line(Vector2(0, m.y), Vector2(2 * m.x, m.y), Color.WHITE, w, true)
+		arrow.draw_polyline(PackedVector2Array([Vector2(m.x, 0), Vector2(2 * m.x, m.y), Vector2(m.x, 2 * m.y)]), Color.WHITE, w, true))
+	var upd := func():
+		var active := b.is_hovered() or b.has_focus()
+		pv.set_hover(active)
+		var accent := COL_ACCENT if mode == "mania" else Color("#81dcff")
+		arrow.modulate = accent if active else Color(1, 1, 1, 0.64)
+	upd.call()
+	b.mouse_entered.connect(upd)
+	b.mouse_exited.connect(upd)
+	b.focus_entered.connect(upd)
+	b.focus_exited.connect(upd)
 	if ScoreStore.mode_tutorial(mode) != "":
 		var q := _tutorial_dot(mode)
 		b.add_child(q)
-		_place(q, TILE_W - 12.0 - 24.0, PREVIEW_H + 16.0, 24.0, 24.0)
+		_place(q, TILE_W - 38.0, 14.0, 24.0, 24.0)
 
 
-## Kleines "?" oben rechts in der Kachel: oeffnet das Tutorial des Modus.
+## Tutorial des jeweiligen Modus in der oberen Ecke.
 func _tutorial_dot(mode: String) -> Button:
 	var q := Button.new()
 	q.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
@@ -1692,12 +1737,12 @@ func _tutorial_dot(mode: String) -> Button:
 	var a := COL_ACCENT
 	var t := UiTheme.TEXT
 	for st in ["normal", "hover", "pressed"]:
-		var sb := _flat(Color(a.r, a.g, a.b, 0.0 if st == "normal" else 0.16), 12.0)
+		var sb := _flat(Color("#0c111d", 0.64 if st == "normal" else 0.91), 12.0)
 		sb.set_border_width_all(maxi(roundi(_u), 1))
 		sb.border_color = Color(t.r, t.g, t.b, 0.16) if st == "normal" else Color(a.r, a.g, a.b, 0.95)
 		q.add_theme_stylebox_override(st, sb)
 	q.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	q.add_theme_color_override("font_color", UiTheme.DIM)
+	q.add_theme_color_override("font_color", UiTheme.TEXT)
 	q.add_theme_color_override("font_hover_color", COL_ACCENT)
 	q.add_theme_color_override("font_pressed_color", COL_ACCENT)
 	q.pressed.connect(_start_mode_tutorial.bind(mode))
@@ -1719,7 +1764,7 @@ func _build_profile_card() -> void:
 	card.pressed.connect(_open_profile)
 	UiTheme._attach_sounds(card)
 	_ui.add_child(card)
-	_place(card, EDGE - 8.0, 16.0, 256.0, 56.0)
+	_place(card, _left - 8.0, 17.0, 256.0, 56.0)
 	_profile_card = card
 	_intro.append(card)
 
@@ -1728,7 +1773,9 @@ func _build_profile_card() -> void:
 	card.add_child(_card_avatar)
 	_place(_card_avatar, 8.0, 8.0, 40.0, 40.0)
 
-	_name_label = _label("", 16.0, UiTheme.TEXT, true)
+	_name_label = _label("", 17.0, UiTheme.TEXT, true)
+	_name_label.clip_text = true
+	_name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	card.add_child(_name_label)
 	_place(_name_label, 60.0, 7.0, 170.0, 22.0)
@@ -1737,7 +1784,7 @@ func _build_profile_card() -> void:
 	_status_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	card.add_child(_status_dot)
 
-	_pp_label = _label("", 13.0, UiTheme.DIM)
+	_pp_label = _label("", 13.0, MUTED)
 	_pp_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	card.add_child(_pp_label)
 	_place(_pp_label, 60.0, 29.0, 190.0, 20.0)
@@ -1763,7 +1810,7 @@ func _refresh_profile() -> void:
 		dot.set_border_width_all(maxi(roundi(_u), 1))
 		dot.border_color = UiTheme.DIM
 	_status_dot.add_theme_stylebox_override("panel", dot)
-	var nw := minf(_name_label.get_minimum_size().x, _name_label.size.x)
+	var nw := minf(_head_font.get_string_size(_name_label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, _fs(17)).x, _name_label.size.x)
 	_status_dot.position = Vector2(_name_label.position.x + nw + _px(8.0), _px(7.0 + 8.0))
 	_status_dot.size = Vector2(_px(7.0), _px(7.0))
 	# Avatar-Kreis: Website-Avatar (angemeldet), eigenes Bild oder Initial.
@@ -1800,12 +1847,12 @@ func _build_footer(d: Vector2) -> void:
 	_upd_label = _label(_upd_text, 13.0, UiTheme.TEXT)
 	_upd_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_ui.add_child(_upd_label)
-	_place(_upd_label, EDGE, d.y - 24.0 - 20.0, 600.0, 20.0)
+	_place(_upd_label, _left, d.y - 24.0 - 20.0, 600.0, 20.0)
 	var ver := _label("OMEN  ·  v" + Updater.CURRENT_VERSION, 13.0, UiTheme.DIM)
 	ver.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	ver.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_ui.add_child(ver)
-	_place(ver, d.x - EDGE - 260.0, d.y - 24.0 - 20.0, 260.0, 20.0)
+	_place(ver, d.x - _left - 260.0, d.y - 24.0 - 20.0, 260.0, 20.0)
 	_intro.append(ver)
 
 
